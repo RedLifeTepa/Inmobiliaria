@@ -1,146 +1,61 @@
 rules_version = '2';
-// RPM Inmobiliario V12.0.4 - politica deny-by-default, roles y separacion publico/privado.
-
+// RPM Inmobiliario V12.2.0 · CRM jerárquico y propiedad comercial de datos.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() {
-      return request.auth != null;
+    function signedIn(){ return request.auth != null; }
+    function userDoc(){ return get(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function userExists(){ return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function role(){ return userExists() ? userDoc().data.role : null; }
+    function isStaff(){ return role() in ['superadmin','admin','administrador','direccion','broker','consultor','asesor','vendedor','cobranza','consulta']; }
+    function isWriter(){ return role() in ['superadmin','admin','administrador','direccion','broker','consultor','asesor','vendedor','cobranza']; }
+    function isAdmin(){ return role() in ['superadmin','admin','administrador']; }
+    function isLeadManager(){ return role() in ['superadmin','admin','administrador','direccion','broker','consultor','asesor']; }
+    function crmAccess(data){ return isAdmin() || (data.teamPath is list && request.auth.uid in data.teamPath); }
+    function validPublicLead(){
+      return request.resource.data.keys().hasOnly(['name','phone','normalizedPhone','email','message','propertyId','propertyName','preferredTime','consent','source','status','followUpStatus','repeatCount','createdAt','lastContactAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 120
+        && request.resource.data.phone is string && request.resource.data.phone.size() >= 7 && request.resource.data.phone.size() <= 25
+        && request.resource.data.normalizedPhone is string && request.resource.data.normalizedPhone.matches('^[0-9]{7,15}$')
+        && request.resource.data.email is string && request.resource.data.email.size() <= 160
+        && request.resource.data.message is string && request.resource.data.message.size() <= 1200
+        && request.resource.data.propertyId is string && request.resource.data.propertyId.size() <= 120
+        && request.resource.data.propertyName is string && request.resource.data.propertyName.size() <= 180
+        && request.resource.data.preferredTime is string && request.resource.data.preferredTime.size() <= 80
+        && request.resource.data.consent == true && request.resource.data.source == 'portal'
+        && request.resource.data.status == 'nuevo' && request.resource.data.followUpStatus == 'pendiente'
+        && request.resource.data.repeatCount == 0
+        && request.resource.data.createdAt != null && request.resource.data.lastContactAt != null;
     }
-
-    function userExists() {
-      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
-    }
-
-    function isStaff() {
-      return userExists()
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
-          in ['admin', 'administrador', 'direccion', 'asesor', 'cobranza', 'consulta'];
-    }
-
-    function isAdmin() {
-      return userExists()
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'administrador'];
-    }
-
-    function validPublicLead() {
-      return request.resource.data.keys().hasOnly([
-          'name', 'phone', 'normalizedPhone', 'email', 'message', 'propertyId', 'propertyName',
-          'preferredTime', 'consent', 'source', 'status', 'followUpStatus', 'repeatCount', 'createdAt', 'lastContactAt'
-        ])
-        && request.resource.data.name is string
-        && request.resource.data.name.size() >= 2
-        && request.resource.data.name.size() <= 120
-        && request.resource.data.phone is string
-        && request.resource.data.phone.size() >= 7
-        && request.resource.data.phone.size() <= 25
-        && request.resource.data.propertyName is string
-        && request.resource.data.normalizedPhone is string
-        && request.resource.data.consent == true
-        && request.resource.data.source == 'portal'
-        && request.resource.data.status == 'nuevo'
-        && request.resource.data.followUpStatus == 'pendiente'
-        && request.resource.data.createdAt is timestamp
-        && request.resource.data.lastContactAt is timestamp;
-    }
-
-    // Numero comercial publico: lectura sin autenticacion; escritura solo administradores.
-    match /publicSettings/{settingId} {
-      allow read: if settingId == 'communication';
-      allow create, update: if isAdmin() && settingId == 'communication'
-        && request.resource.data.whatsapp is string
-        && request.resource.data.whatsapp.matches('^[0-9]{10,15}$');
+    match /publicSettings/{settingId} { allow read: if settingId in ['communication','branding']; allow create, update: if isAdmin() && settingId in ['communication','branding']; allow delete: if isAdmin(); }
+    match /publicProperties/{id} { allow read: if true; allow write: if isWriter(); }
+    match /publicDevelopments/{id} { allow read: if true; allow write: if isWriter(); }
+    match /publicLeads/{id} { allow create: if validPublicLead(); allow read, update: if isLeadManager(); allow delete: if isAdmin(); }
+    match /users/{id} { allow read: if signedIn() && (request.auth.uid == id || isAdmin()); allow write: if false; }
+    match /teamAudit/{id} { allow read: if isAdmin(); allow write: if false; }
+    match /counters/{id} { allow read, write: if false; }
+    match /properties/{id} { allow read: if isStaff(); allow write: if isWriter(); }
+    match /clients/{id} { allow read: if isStaff(); allow write: if isWriter(); }
+    match /leads/{id} { allow read: if isStaff(); allow write: if isWriter(); }
+    match /crmContacts/{id} {
+      allow read: if isStaff() && crmAccess(resource.data);
+      allow create: if isWriter() && crmAccess(request.resource.data);
+      allow update: if isWriter() && crmAccess(resource.data) && crmAccess(request.resource.data);
       allow delete: if isAdmin();
     }
-
-    // Catálogo público: solo propiedades expresamente publicadas.
-    match /publicProperties/{propertyId} {
-      allow read: if true;
-      allow create, update, delete: if isStaff();
+    match /crmActivities/{id} {
+      allow read: if isStaff() && crmAccess(resource.data);
+      allow create: if isWriter() && crmAccess(request.resource.data);
+      allow update: if isWriter() && crmAccess(resource.data) && crmAccess(request.resource.data);
+      allow delete: if isAdmin();
     }
-
-    // Captación pública: se permite crear un interés, pero no leerlo ni modificarlo.
-    match /publicLeads/{leadId} {
-      allow create: if validPublicLead();
-      allow read, update, delete: if isStaff();
-    }
-
-    // Usuarios y roles: únicamente dirección puede administrar permisos.
-    match /users/{userId} {
-      allow read: if isStaff() && (request.auth.uid == userId || isAdmin());
-      allow create, update, delete: if isAdmin();
-    }
-
-    match /properties/{propertyId} {
-      allow read, write: if isStaff();
-    }
-
-    match /clients/{clientId} {
-      allow read, write: if isStaff();
-    }
-
-    match /leads/{leadId} {
-      allow read, write: if isStaff();
-    }
-
-    // CRM V7: fichas comerciales y actividades internas.
-    match /crmContacts/{contactId} {
-      allow read, write: if isStaff();
-    }
-
-    match /crmActivities/{activityId} {
-      allow read, write: if isStaff();
-    }
-
-    // V8: operaciones y expedientes inmobiliarios.
-    match /operations/{operationId} {
-      allow read, write: if isStaff();
-    }
-
-    // V9: cuentas por cobrar y abonos.
-    match /collections/{collectionId} {
-      allow read, write: if isStaff();
-    }
-
-    match /collectionPayments/{paymentId} {
-      allow read, write: if isStaff();
-    }
-
-    match /documents/{documentId} {
-      allow read, write: if isStaff();
-    }
-
-    match /zones/{zoneId} {
-      allow read: if true;
-      allow write: if isStaff();
-    }
-
-    // Public projection: never expose private development records to visitors.
-    match /publicDevelopments/{developmentId} {
-      allow read: if true;
-      allow create, update, delete: if isStaff();
-    }
-
-    // Desarrollos: el RPM administra todo; el catálogo solo ve desarrollos publicados y activos.
-    match /developments/{developmentId} {
-      allow read: if (signedIn() && isStaff())
-        || (!signedIn() && resource.data.published == true && resource.data.active == true);
-      allow create, update, delete: if isStaff();
-    }
-
-    // Unidades de desarrollos: administración privada y lectura pública solo de unidades publicadas.
-    match /developmentUnits/{unitId} {
-      allow read: if (signedIn() && isStaff())
-        || (!signedIn() && resource.data.published == true && resource.data.active == true);
-      allow create, update, delete: if isStaff();
-    }
-
-    match /settings/{settingId} {
-      allow read: if isStaff();
-      allow write: if isAdmin();
-    }
-
-    match /{document=**} {
-      allow read, write: if false;
-    }
+    match /operations/{id} { allow read: if isStaff(); allow write: if isWriter(); }
+    match /collections/{id} { allow read: if isStaff(); allow write: if isWriter(); }
+    match /collectionPayments/{id} { allow read: if isStaff(); allow write: if isWriter(); }
+    match /documents/{id} { allow read: if isStaff(); allow write: if isWriter(); }
+    match /zones/{id} { allow read: if true; allow write: if isWriter(); }
+    match /developments/{id} { allow read: if isStaff(); allow write: if isWriter(); }
+    match /developmentUnits/{id} { allow read: if isStaff(); allow write: if isWriter(); }
+    match /settings/{id} { allow read: if isStaff(); allow write: if isAdmin(); }
+    match /{document=**} { allow read, write: if false; }
   }
 }

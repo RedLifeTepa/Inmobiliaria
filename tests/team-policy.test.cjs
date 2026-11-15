@@ -1,0 +1,13 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {canCreate,canManage,validateNewUser,normalizedRole}=require('../backend/team-policy.cjs');
+test('aliases normalize safely',()=>{assert.equal(normalizedRole('admin'),'administrador');assert.equal(normalizedRole('asesor'),'consultor')});
+test('superadmin creates admin or broker but not superadmin',()=>{assert.equal(canCreate('superadmin','administrador'),true);assert.equal(canCreate('superadmin','broker'),true);assert.equal(canCreate('superadmin','superadmin'),false)});
+test('administrator creates broker only',()=>{assert.equal(canCreate('administrador','broker'),true);assert.equal(canCreate('administrador','consultor'),false);assert.equal(canCreate('administrador','vendedor'),false)});
+test('broker creates consultant only',()=>{assert.equal(canCreate('broker','consultor'),true);assert.equal(canCreate('broker','vendedor'),false);assert.equal(canCreate('broker','administrador'),false)});
+test('consultant/asesor creates seller only',()=>{assert.equal(canCreate('consultor','vendedor'),true);assert.equal(canCreate('asesor','vendedor'),true);assert.equal(canCreate('consultor','broker'),false)});
+test('seller creates nobody',()=>{for(const r of ['administrador','broker','consultor','vendedor'])assert.equal(canCreate('vendedor',r),false)});
+test('broker manages own descendant only',()=>{assert.equal(canManage({uid:'b1',role:'broker',active:true},{uid:'v1',role:'vendedor',ancestorUids:['b1','c1']}),true);assert.equal(canManage({uid:'b1',role:'broker',active:true},{uid:'v2',role:'vendedor',ancestorUids:['b2']}),false)});
+test('consultant manages own seller',()=>{assert.equal(canManage({uid:'c1',role:'consultor',active:true},{uid:'v1',role:'vendedor',ancestorUids:['b1','c1']}),true)});
+test('suspended actor manages nobody',()=>{assert.equal(canManage({uid:'b1',role:'broker',status:'suspendido'},{uid:'v1',role:'vendedor',ancestorUids:['b1']}),false)});
+test('validates and normalizes user payload',()=>{const u=validateNewUser({name:'  Juan   Pérez ',email:'JUAN@EXAMPLE.COM',phone:'(378) 123-4567',role:'vendedor'});assert.equal(u.name,'Juan Pérez');assert.equal(u.email,'juan@example.com');assert.equal(u.phone,'3781234567');assert.throws(()=>validateNewUser({name:'X',email:'bad',role:'superadmin'}))});

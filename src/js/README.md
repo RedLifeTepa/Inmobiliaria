@@ -1,9 +1,2 @@
-# JavaScript del proyecto
-
-Los archivos JavaScript se separan por responsabilidad conforme el proyecto crezca:
-
-- `app.js`: comportamiento compartido y flujo visual de la V1.
-- `portal/`: catálogo, filtros, mapa y captación pública.
-- `rpm/`: dashboard, CRM, propiedades, cobranza y expedientes.
-- `services/`: Firebase, WhatsApp, mapas y almacenamiento.
-- `components/`: componentes reutilizables de interfaz.
+# JavaScript
+`app.js` contiene la lógica del portal y ERP. La página pública solo debe consultar colecciones públicas; el ERP carga colecciones privadas después de autenticación. No hay build ni módulos adicionales en esta carpeta.
