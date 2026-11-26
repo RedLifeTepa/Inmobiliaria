@@ -175,3 +175,7 @@ body.dark-mode .quick-action-card.context-action{background:rgba(34,148,197,.12)
 
 /* V12.1 · Usuarios y jerarquías */
 .nav-item[hidden],.team-manager [hidden]{display:none!important}.team-manager{padding:20px}.team-manager .table-wrap{margin-top:20px;overflow-x:auto}.team-manager table{width:100%;border-collapse:collapse}.team-manager th,.team-manager td{padding:12px;text-align:left;border-bottom:1px solid rgba(115,140,165,.2);vertical-align:middle}.team-manager td small{display:block;color:var(--muted);margin-top:3px}.team-activation{padding:16px;border-radius:14px;background:rgba(70,120,150,.1);margin-top:16px}.team-activation textarea{width:100%;margin:10px 0;resize:vertical}.team-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:14px 0}.team-summary>div{padding:16px;border-radius:16px;background:var(--surface);box-shadow:var(--light-shadow),var(--dark-shadow);display:grid;gap:5px}.team-summary strong{font-size:22px;color:var(--primary)}.team-summary span{font-size:11px;color:var(--muted)}.status-chip.warn{color:#a84b32}@media(max-width:850px){.team-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:500px){.team-summary{grid-template-columns:1fr}.team-manager{padding:14px}}
+
+/* V12.2.2 - CRM deletion control */
+.crm-delete-button{color:#a63737!important;border:1px solid rgba(166,55,55,.3)!important;}
+.crm-delete-button:hover{background:rgba(166,55,55,.1)!important;}

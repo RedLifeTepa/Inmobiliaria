@@ -1,5 +1,5 @@
 rules_version = '2';
-// RPM Inmobiliario V12.2.0 · CRM jerárquico y propiedad comercial de datos.
+// RPM Inmobiliario V12.2.2 · CRM jerárquico y propiedad comercial de datos.
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn(){ return request.auth != null; }
@@ -39,7 +39,7 @@ service cloud.firestore {
     match /crmContacts/{id} {
       allow read: if isStaff() && crmAccess(resource.data);
       allow create: if isWriter() && crmAccess(request.resource.data);
-      allow update: if isWriter() && crmAccess(resource.data) && crmAccess(request.resource.data);
+      allow update: if isWriter() && crmAccess(resource.data) && crmAccess(request.resource.data) && (isAdmin() || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['deleted','deletedAt','deletedByUid']));
       allow delete: if isAdmin();
     }
     match /crmActivities/{id} {
