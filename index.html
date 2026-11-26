@@ -6,16 +6,16 @@
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
 <meta content="Catálogo público inmobiliario" name="description"/>
 <title>Catálogo inmobiliario | RPM Inmobiliario</title>
-<link href="src/css/app.css?v=12.2.2" rel="stylesheet"/>
-<link href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" rel="stylesheet"/><link href="assets/logo-altosfilm.png" id="dynamicFavicon" rel="icon"/></head>
+<link href="src/css/app.css?v=12.2.3" rel="stylesheet"/>
+<link href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" rel="stylesheet"/><link href="assets/logo-yb-luxe-living.png" id="dynamicFavicon" rel="icon"/></head>
 <body class="portal-mode">
 <div class="app-shell">
 <header class="topbar glass-panel">
 <div class="brand-lockup">
-<img alt="Logo inmobiliaria" class="brand-logo" data-brand-logo="" src="assets/logo-altosfilm.png"/>
+<img alt="Logo inmobiliaria" class="brand-logo" data-brand-logo="" src="assets/logo-yb-luxe-living.png"/>
 <div>
-<p class="eyebrow" data-brand-name="">ALTOS FILM</p>
-<h1>RPM inmobiliario</h1>
+<p class="eyebrow" data-brand-name="">YB LUXE LIVING INMOBILIARIA</p>
+<h1>ERP Inmobiliario</h1>
 </div>
 </div>
 <div class="topbar-actions">
@@ -27,7 +27,7 @@
 <section class="view active-view" id="portalView">
 <div class="portal-hero">
 <div class="hero-copy">
-<span class="status-pill">Catálogo · V12.2.2</span>
+<span class="status-pill">Catálogo · V12.2.3</span>
 <h2>Encuentra un espacio para tu siguiente etapa.</h2>
 <p>Explora propiedades y desarrollos publicados, filtra por operación, precio y zona, y consulta cada ficha antes de solicitar información.</p>
 <div class="hero-actions">
@@ -80,12 +80,12 @@
 </main>
 </div>
 <div aria-hidden="true" class="modal-backdrop" id="propertyDetailModal"><div class="modal glass-panel public-detail-modal"><button class="modal-close" data-close-detail-modal="">×</button><div id="propertyDetailContent"></div></div></div>
-<div aria-hidden="true" class="modal-backdrop" id="leadModal"><div class="modal glass-panel lead-capture-modal"><button class="modal-close" data-close-modal="">×</button><span class="eyebrow">CAPTACIÓN DE INTERESADOS · V12.2.2</span><h3>Quiero información</h3><p>Tu solicitud quedará vinculada a la propiedad para que el asesor tenga todo el contexto.</p><form id="leadForm"><input aria-hidden="true" autocomplete="off" class="bot-trap" name="website" tabindex="-1" type="text"/><input name="propertyId" type="hidden"/><label>Nombre<input maxlength="120" name="name" placeholder="Tu nombre" required=""/></label><label>Teléfono<input inputmode="tel" name="phone" placeholder="10 dígitos" required=""/></label><label>Correo (opcional)<input name="email" placeholder="correo@ejemplo.com" type="email"/></label><label>Propiedad de interés<input name="propertyName" placeholder="Consulta general" readonly=""/></label><div class="lead-property-context" hidden="" id="leadPropertyContext"></div><label>Horario preferido<select name="preferredTime"><option value="">Cualquier horario</option><option>Mañana</option><option>Mediodía</option><option>Tarde</option><option>Noche</option></select></label><label>Mensaje<textarea name="message" placeholder="¿Qué te gustaría conocer?" rows="3"></textarea></label><label class="consent"><input name="consent" required="" type="checkbox"/> Acepto que la inmobiliaria me contacte.</label><div class="lead-actions"><button class="primary-button" type="submit">Enviar interés</button></div><small class="lead-help">Primero guardaremos tu solicitud en el RPM y después se abrirá WhatsApp con tu mensaje preparado.</small></form></div></div>
-<div class="version-badge" title="Versión de desarrollo">V12.2.2</div>
+<div aria-hidden="true" class="modal-backdrop" id="leadModal"><div class="modal glass-panel lead-capture-modal"><button class="modal-close" data-close-modal="">×</button><span class="eyebrow">CAPTACIÓN DE INTERESADOS · V12.2.3</span><h3>Quiero información</h3><p>Tu solicitud quedará vinculada a la propiedad para que el asesor tenga todo el contexto.</p><form id="leadForm"><input aria-hidden="true" autocomplete="off" class="bot-trap" name="website" tabindex="-1" type="text"/><input name="propertyId" type="hidden"/><label>Nombre<input maxlength="120" name="name" placeholder="Tu nombre" required=""/></label><label>Teléfono<input inputmode="tel" name="phone" placeholder="10 dígitos" required=""/></label><label>Correo (opcional)<input name="email" placeholder="correo@ejemplo.com" type="email"/></label><label>Propiedad de interés<input name="propertyName" placeholder="Consulta general" readonly=""/></label><div class="lead-property-context" hidden="" id="leadPropertyContext"></div><label>Horario preferido<select name="preferredTime"><option value="">Cualquier horario</option><option>Mañana</option><option>Mediodía</option><option>Tarde</option><option>Noche</option></select></label><label>Mensaje<textarea name="message" placeholder="¿Qué te gustaría conocer?" rows="3"></textarea></label><label class="consent"><input name="consent" required="" type="checkbox"/> Acepto que la inmobiliaria me contacte.</label><div class="lead-actions"><button class="primary-button" type="submit">Enviar interés</button></div><small class="lead-help">Primero guardaremos tu solicitud en el RPM y después se abrirá WhatsApp con tu mensaje preparado.</small></form></div></div>
+<div class="version-badge" title="Versión de desarrollo">V12.2.3</div>
 <div class="toast" id="toast" role="status"></div>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="config/firebase-config.js?v=12.2.2"></script>
+<script src="config/firebase-config.js?v=12.2.3"></script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="src/js/app.js?v=12.2.2"></script></body>
+<script src="src/js/app.js?v=12.2.3"></script></body>
 </html>

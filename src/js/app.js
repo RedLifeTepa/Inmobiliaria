@@ -11,7 +11,7 @@ const propertyGrid = document.querySelector("#propertyGrid");
 const searchInput = document.querySelector("#propertySearch");
 const typeSelect = document.querySelector("#propertyType");
 const toast = document.querySelector("#toast");
-const defaultLogoUrl = /\/(rpm|portal)\/?(?:index\.html)?$/.test(window.location.pathname) ? "../assets/logo-altosfilm.png" : "assets/logo-altosfilm.png";
+const defaultLogoUrl = /\/(rpm|portal)\/?(?:index\.html)?$/.test(window.location.pathname) ? "../assets/logo-yb-luxe-living.png" : "assets/logo-yb-luxe-living.png";
 const logoStorageKey = "rpm.logoUrl";
 const rememberedEmailKey = "rpm.rememberedEmail";
 const rememberUntilKey = "rpm.rememberUntil";
@@ -1301,16 +1301,20 @@ document.querySelectorAll('[data-rpm68-view]').forEach(b=>b.addEventListener('cl
 
 
 // V12.0.6.9 - marca configurable y aislamiento portal/admin.
-const RPM_DEFAULT_BRAND={name:'Altos Film',logo:(window.location.pathname.includes('/rpm/')?'../':'')+'assets/logo-altosfilm.png'};
+const RPM_DEFAULT_BRAND={name:'YB LUXE LIVING INMOBILIARIA',logo:(window.location.pathname.includes('/rpm/')?'../':'')+'assets/logo-yb-luxe-living.png'};
 let rpmBrand={...RPM_DEFAULT_BRAND};
 function applyBranding(){
  document.querySelectorAll('[data-brand-name]').forEach(el=>el.textContent=rpmBrand.name);
- document.querySelectorAll('[data-brand-logo]').forEach(img=>{img.src=rpmBrand.logo;img.alt=rpmBrand.name;});
+ document.querySelectorAll('[data-brand-logo]').forEach(img=>{img.src=rpmBrand.logo;img.alt=rpmBrand.name;img.onerror=function(){this.onerror=null;this.src=RPM_DEFAULT_BRAND.logo;};});
  const fav=document.getElementById('dynamicFavicon');if(fav)fav.href=rpmBrand.logo;
  if(document.body.classList.contains('confi-mode')) document.title=`RPM Inmobiliario · ${rpmBrand.name}`; else document.title=`Catálogo inmobiliario · ${rpmBrand.name}`;
  const n=document.getElementById('brandNameInput'),l=document.getElementById('brandLogoInput');if(n)n.value=rpmBrand.name;if(l)l.value=rpmBrand.logo.startsWith('http')?rpmBrand.logo:'';
 }
-async function loadBranding(){try{if(window.rpmDb){const d=await rpmDb.collection('publicSettings').doc('branding').get();if(d.exists){rpmBrand={name:String(d.data().name||RPM_DEFAULT_BRAND.name),logo:String(d.data().logo||RPM_DEFAULT_BRAND.logo)};}}}catch(e){console.warn('Branding público no disponible',e);}applyBranding();}
+async function loadBranding(){try{if(window.rpmDb){const d=await rpmDb.collection('publicSettings').doc('branding').get();if(d.exists){const savedName=String(d.data().name||'').trim();
+const savedLogo=String(d.data().logo||'').trim();
+// Compatibility: old default Altos Film branding in Firestore must not override the new client identity.
+const legacyBrand=!savedName||/^altos\s*film$/i.test(savedName);
+rpmBrand={name:legacyBrand?RPM_DEFAULT_BRAND.name:savedName,logo:(legacyBrand||!savedLogo||/logo-altosfilm/i.test(savedLogo))?RPM_DEFAULT_BRAND.logo:savedLogo};}}}catch(e){console.warn('Branding público no disponible',e);}applyBranding();}
 document.getElementById('brandingSettingsForm')?.addEventListener('submit',async e=>{e.preventDefault();const name=document.getElementById('brandNameInput').value.trim(),logo=document.getElementById('brandLogoInput').value.trim();if(name.length<2){showToast('Captura el nombre de la inmobiliaria.');return;}try{await rpmDb.collection('publicSettings').doc('branding').set({name,logo:logo||RPM_DEFAULT_BRAND.logo,updatedAt:firebase.firestore.FieldValue.serverTimestamp()},{merge:true});await loadBranding();showToast('Marca actualizada.');}catch(err){console.error('Branding save',err);showToast('No se pudo guardar la marca. Revisa tu rol y reglas.');}});
 setTimeout(loadBranding,700);
 
