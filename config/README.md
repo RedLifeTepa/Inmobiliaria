@@ -1,10 +1,3 @@
-# Configuración
+# Configuración del cliente web Firebase
 
-Esta carpeta concentrará las configuraciones por ambiente:
-
-- Firebase de desarrollo.
-- Firebase de pruebas.
-- Firebase de producción.
-- Variables de integración de mapas y WhatsApp.
-
-No se deben publicar claves privadas ni secretos del servidor dentro de archivos frontend.
+`firebase-config.js` se entrega con marcadores de posición. Sustitúyelos por los valores del SDK web del proyecto de pruebas aprobado. No es el JSON de cuenta de servicio y no debe contener claves privadas. Firebase Authentication y las reglas de Firestore determinan los permisos. Las pruebas automatizadas interceptan esta configuración en el navegador sin tocar entornos reales.

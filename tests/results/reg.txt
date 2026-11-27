@@ -1,0 +1,26 @@
+PASS Catálogo: filtro, restauración, detalle y marcadores
+PASS Interesados: alta simulada antes de WhatsApp oficial
+PASS Acceso interno: bloqueo, credencial inválida, ingreso, marca y ruta
+PASS Entrar al RPM no escribe ni limpia el catálogo
+PASS Menú de 11 acciones, Escape y foco
+PASS Propiedad: alta y proyección sin propietario ni ubicación privada
+PASS Desarrollo: alta
+PASS Unidad: alta vinculada
+PASS Zona: alta
+PASS CRM: alta y UID de responsable
+PASS Operaciones: alta ligada a prospecto y propiedad
+PASS Cobranza: alta de cuenta
+PASS Mapas y zonas: pines, filtro por zona y aviso sin coordenadas
+PASS Expediente: checklist legado, PDF, acción vinculada y error de permisos
+PASS Abono: expediente y cobranza, rechazo, guardado, saldo, historial y PDF
+PASS Abono: sin cuenta, elección entre dos y validación del saldo actualizado
+PASS CRM: cancelar paso 1, confirmar dos pasos y conservar historial
+PASS Automatizaciones, CSV, diagnóstico y respaldo JSON
+PASS Cerrar sesión vuelve a bloquear
+PASS Sin /api/team: CRM conserva el perfil verificado de la sesión
+PASS Perfil suspendido: acceso bloqueado
+PASS Rol de consulta: sin altas rápidas ni respaldo
+PASS Firebase no disponible: bloqueado y mensaje accionable
+PASS Móvil 390 px: menú usable y formulario CRM
+EXCEPCIONES JS []
+TOTAL 24 passed; 0 failed

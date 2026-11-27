@@ -1,0 +1,15 @@
+{
+  "mode": "read-only",
+  "project": "demo-rpm128",
+  "counts": {
+    "users": 8,
+    "crmContacts": 2,
+    "crmActivities": 4,
+    "operations": 2,
+    "collections": 2,
+    "collectionPayments": 1,
+    "documents": 0
+  },
+  "proposed": [],
+  "problems": []
+}

@@ -1,11 +1,8 @@
-/* Ambiente de pruebas. Al publicar el sistema se sustituirá por la configuración oficial. */
+/* Configura aquí el proyecto dedicado de pruebas del cliente antes de habilitar el acceso. */
 window.RPM_FIREBASE_CONFIG = {
-  apiKey: "AIzaSyDcd6TgX2ykq_f7ipM_8iGEdQYA4xrmO_k",
-  authDomain: "quiniela-mundial-417fa.firebaseapp.com",
-  projectId: "quiniela-mundial-417fa",
-  storageBucket: "quiniela-mundial-417fa.firebasestorage.app",
-  messagingSenderId: "662664011522",
-  appId: "1:662664011522:web:5efb1805888f252addac1b",
+  apiKey: "REEMPLAZAR_API_KEY",
+  authDomain: "REEMPLAZAR_AUTH_DOMAIN",
+  projectId: "REEMPLAZAR_PROJECT_ID",
+  appId: "REEMPLAZAR_APP_ID"
 };
-
 window.RPM_FIREBASE_READY = false;

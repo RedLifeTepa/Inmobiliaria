@@ -1,16 +1,27 @@
 rules_version = '2';
-// RPM Inmobiliario V12.2.2 · CRM jerárquico y propiedad comercial de datos.
+// RPM Inmobiliario V12.2.8 · aislamiento por equipo para CRM, expedientes y cobranza.
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn(){ return request.auth != null; }
     function userDoc(){ return get(/databases/$(database)/documents/users/$(request.auth.uid)); }
     function userExists(){ return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
-    function role(){ return userExists() ? userDoc().data.role : null; }
+    function role(){ return userExists() && userDoc().data.get('active', false) == true && userDoc().data.get('status', 'activo') == 'activo' ? userDoc().data.role : null; }
     function isStaff(){ return role() in ['superadmin','admin','administrador','direccion','broker','consultor','asesor','vendedor','cobranza','consulta']; }
     function isWriter(){ return role() in ['superadmin','admin','administrador','direccion','broker','consultor','asesor','vendedor','cobranza']; }
     function isAdmin(){ return role() in ['superadmin','admin','administrador']; }
-    function isLeadManager(){ return role() in ['superadmin','admin','administrador','direccion','broker','consultor','asesor']; }
-    function crmAccess(data){ return isAdmin() || (data.teamPath is list && request.auth.uid in data.teamPath); }
+    function isLeadManager(){ return isAdmin(); }
+    function crmAccess(data){ return isAdmin() || request.auth.uid in data.teamPath; }
+    function ownerProfile(d){ return get(/databases/$(database)/documents/users/$(d.ownerUid)); }
+    function validOwnership(d){
+      return d.ownerUid is string && d.ownerUid.size() > 0 && d.teamPath is list
+        && ownerProfile(d).data.get('active',false) == true
+        && d.teamPath == ownerProfile(d).data.get('ancestorUids',[]).concat([d.ownerUid])
+        && crmAccess(d);
+    }
+    function sameOwner(a,b){ return a.ownerUid == b.ownerUid && a.teamPath == b.teamPath; }
+    function immutable(fields){ return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields); }
+    function parentPath(kind,id){ return /databases/$(database)/documents/$(kind)/$(id); }
+    function linked(d,kind,id){ return id is string && id.size()>0 && sameOwner(d, get(parentPath(kind,id)).data); }
     function validPublicLead(){
       return request.resource.data.keys().hasOnly(['name','phone','normalizedPhone','email','message','propertyId','propertyName','preferredTime','consent','source','status','followUpStatus','repeatCount','createdAt','lastContactAt'])
         && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 120
@@ -34,24 +45,55 @@ service cloud.firestore {
     match /teamAudit/{id} { allow read: if isAdmin(); allow write: if false; }
     match /counters/{id} { allow read, write: if false; }
     match /properties/{id} { allow read: if isStaff(); allow write: if isWriter(); }
-    match /clients/{id} { allow read: if isStaff(); allow write: if isWriter(); }
-    match /leads/{id} { allow read: if isStaff(); allow write: if isWriter(); }
+    match /clients/{id} { allow read, write: if isAdmin(); }
+    match /leads/{id} { allow read, write: if isAdmin(); }
     match /crmContacts/{id} {
       allow read: if isStaff() && crmAccess(resource.data);
-      allow create: if isWriter() && crmAccess(request.resource.data);
-      allow update: if isWriter() && crmAccess(resource.data) && crmAccess(request.resource.data) && (isAdmin() || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['deleted','deletedAt','deletedByUid']));
-      allow delete: if isAdmin();
+      allow create: if isWriter() && validOwnership(request.resource.data);
+      allow update: if isWriter() && crmAccess(resource.data) && (
+        (immutable(['ownerUid','teamPath','deleted','deletedAt','deletedByUid']))
+        || (isAdmin() && immutable(['ownerUid','teamPath']))
+      );
+      allow delete: if false;
     }
     match /crmActivities/{id} {
       allow read: if isStaff() && crmAccess(resource.data);
-      allow create: if isWriter() && crmAccess(request.resource.data);
-      allow update: if isWriter() && crmAccess(resource.data) && crmAccess(request.resource.data);
-      allow delete: if isAdmin();
+      allow create: if isWriter() && crmAccess(request.resource.data)
+        && sameOwner(request.resource.data, getAfter(parentPath('crmContacts', request.resource.data.contactId)).data);
+      allow update, delete: if false;
     }
-    match /operations/{id} { allow read: if isStaff(); allow write: if isWriter(); }
-    match /collections/{id} { allow read: if isStaff(); allow write: if isWriter(); }
-    match /collectionPayments/{id} { allow read: if isStaff(); allow write: if isWriter(); }
-    match /documents/{id} { allow read: if isStaff(); allow write: if isWriter(); }
+    match /operations/{id} {
+      allow read: if isStaff() && crmAccess(resource.data);
+      allow create: if isWriter() && crmAccess(request.resource.data)
+        && linked(request.resource.data,'crmContacts',request.resource.data.contactId);
+      allow update: if isWriter() && crmAccess(resource.data) && immutable(['ownerUid','teamPath','contactId']);
+      allow delete: if false;
+    }
+    match /collections/{id} {
+      allow read: if isStaff() && crmAccess(resource.data);
+      allow create: if isWriter() && crmAccess(request.resource.data)
+        && linked(request.resource.data,'operations',request.resource.data.operationId)
+        && request.resource.data.contactId == get(parentPath('operations',request.resource.data.operationId)).data.contactId;
+      allow update: if isWriter() && crmAccess(resource.data)
+        && immutable(['ownerUid','teamPath','operationId','contactId']);
+      allow delete: if false;
+    }
+    match /collectionPayments/{id} {
+      allow read: if isStaff() && crmAccess(resource.data);
+      allow create: if isWriter() && crmAccess(request.resource.data)
+        && linked(request.resource.data,'collections',request.resource.data.accountId)
+        && request.resource.data.operationId == get(parentPath('collections',request.resource.data.accountId)).data.operationId
+        && request.resource.data.amount is number && request.resource.data.amount > 0;
+      allow update, delete: if false;
+    }
+    match /documents/{id} {
+      allow read: if isStaff() && crmAccess(resource.data);
+      allow create: if isWriter() && crmAccess(request.resource.data)
+        && linked(request.resource.data,'operations',request.resource.data.operationId);
+      allow update: if isWriter() && crmAccess(resource.data)
+        && immutable(['ownerUid','teamPath','operationId']);
+      allow delete: if false;
+    }
     match /zones/{id} { allow read: if true; allow write: if isWriter(); }
     match /developments/{id} { allow read: if isStaff(); allow write: if isWriter(); }
     match /developmentUnits/{id} { allow read: if isStaff(); allow write: if isWriter(); }

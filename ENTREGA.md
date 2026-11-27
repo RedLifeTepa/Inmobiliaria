@@ -1,22 +1,12 @@
-# Entrega RPM Inmobiliario V12.2.0
+# Entrega y salida a piloto · RPM 12.2.8
 
-## Antes de publicar
-1. Probar portal, mapa, filtros y formulario de interesados.
-2. Probar login y rol administrador.
-3. CRUD de propiedades y desarrollos.
-4. CRM: alta, etapas, drag & drop, finalizados y archivados.
-5. Operaciones: alta, edición, checklist, cierre/cancelación y disponibilidad por ID.
-6. Cobranza: cuenta, abono, saldo, PDF y estado de cuenta.
-7. Configuración: marca y WhatsApp.
-8. Verificar consola sin `permission-denied` en el portal público.
-9. HTTPS activo.
+**La 12.2.8 sí requiere su propio archivo de reglas de Firestore**, a diferencia de 12.2.7. No lo publiques primero en producción.
 
-## Proyecto oficial Firebase
-Cuando el cliente apruebe la beta:
-1. Crear proyecto Firebase `inmobiliaria`.
-2. Habilitar Authentication Email/Password y Firestore.
-3. Publicar `firebase/firestore.rules`.
-4. Crear primer usuario admin y `users/{UID}` con `role: administrador`.
-5. Reemplazar solo `config/firebase-config.js` con la configuración del proyecto oficial.
-6. No sembrar demos.
-7. Cargar marca, WhatsApp y catálogo real desde el ERP.
+## En un entorno de pruebas dedicado
+1. Conserva el ZIP y configuración anterior y prepara recuperación de Firestore y Authentication. El JSON del botón «Respaldo operativo» es una exportación de diagnóstico, no reemplaza un respaldo de recuperación.
+2. Revisa el proyecto, operadores, dependencias y permisos. Ejecuta la prevalidación de propiedad o realiza el piloto con datos ficticios de principio a fin. No copies contactos reales a entornos no aprobados.
+3. Sigue `backend/README.md`, configura SDK web y servicio de equipos contra el mismo proyecto. Publica las reglas `firebase/firestore.rules` únicamente en el proyecto de pruebas. Sirve ambos HTML de forma independiente, con sus recursos y versión coherentes. No sirvas ZIP, `tests/`, credenciales ni `backend/`.
+4. Prueba que el navegador llega a `/api/team/me` en el mismo dominio. Luego valida alta, activación, login nuevo, suspensión y nuevo login rechazado, además del flujo completo de catálogo a abono, en desktop y móvil.
+5. Para usar datos anteriores: el script de inventario lista los registros sin vínculo/propietario y propuestas de cambios; **no escribe**. Los registros sin ruta de equipo quedan accesibles sólo para Administración. Revisa también las rutas existentes antes de publicar estas reglas. No infieras responsable a partir de teléfonos ni nombres; revisa registros y conserva el enlace original con el prospecto cuando exista. Un operador autorizado debe conciliar datos legados antes de abrir acceso a equipos; repite todas las verificaciones con los datos migrados.
+6. Probar restauración a un destino limpio, no sobre la base que atiende a clientes. Esta entrega prueba restauración local de Auth/Firestore. Los PDFs se generan desde los datos del expediente y pago; esta beta no guarda PDFs en Firebase Storage. Imágenes u otros archivos alojados fuera de Firebase requieren su propia copia.
+7. Sólo tras esos controles programa cambio coordinado de frontend, reglas y API. Mantén producción sin modificar hasta tener aprobación. Si falla, protege el acceso, conserva registros nuevos y no reinstales reglas antiguas más permisivas solo para destrabar una pantalla.

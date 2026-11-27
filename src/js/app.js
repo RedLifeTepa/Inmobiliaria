@@ -1,17 +1,14 @@
 let properties = []; // V12.0.6.9: datos reales desde Firestore; sin siembra automática de demos.
 
 
-const localAssetPrefix = window.location.pathname.includes("/rpm/") ? "../" : "";
-
-const demoDevelopment = null; // Demos deshabilitadas en entrega; TERRASER debe vivir en Firestore.
-
-let developments = [demoDevelopment];
+const localAssetPrefix = ""; // Ambos puntos de entrada están en la raíz.
+let developments = [];
 
 const propertyGrid = document.querySelector("#propertyGrid");
 const searchInput = document.querySelector("#propertySearch");
 const typeSelect = document.querySelector("#propertyType");
 const toast = document.querySelector("#toast");
-const defaultLogoUrl = /\/(rpm|portal)\/?(?:index\.html)?$/.test(window.location.pathname) ? "../assets/logo-yb-luxe-living.png" : "assets/logo-yb-luxe-living.png";
+const defaultLogoUrl = "assets/logo-yb-luxe-living.png";
 const logoStorageKey = "rpm.logoUrl";
 const rememberedEmailKey = "rpm.rememberedEmail";
 const rememberUntilKey = "rpm.rememberUntil";
@@ -37,8 +34,8 @@ function initializeFirebaseTestConnection() {
     window.rpmFirebaseApp = app;
     window.rpmDb = window.firebase.firestore(app);
     window.RPM_FIREBASE_READY = true;
-    if (status) status.textContent = `Firebase de pruebas conectado · ${window.RPM_FIREBASE_CONFIG.projectId}`;
-    checkFirebaseConnection();
+    if (status) status.textContent = `Proyecto Firebase · ${window.RPM_FIREBASE_CONFIG.projectId}`;
+    if (!document.body.classList.contains("confi-mode")) void checkFirebaseConnection();
   } catch (error) {
     window.RPM_FIREBASE_READY = false;
     if (status) status.textContent = "No se pudo conectar con Firebase de pruebas";
@@ -87,7 +84,22 @@ function initializeRpmAuth() {
   const sessionUser = document.querySelector("#sessionUser");
   const sessionStatus = document.querySelector("#sessionStatus");
   const logoutButton = document.querySelector("#logoutDemo");
-  if (!gate || !form || !window.firebase?.auth) return;
+  if (!gate || !form) return;
+  const shell = document.querySelector(".app-shell");
+  const submit = form.querySelector('button[type="submit"]');
+  const setLocked = locked => {
+    document.body.classList.toggle("rpm-locked", locked);
+    gate.classList.toggle("open", locked);
+    gate.setAttribute("aria-hidden", String(!locked));
+    if (shell) shell.inert = locked;
+  };
+  setLocked(true);
+  if (!window.rpmDb || !window.firebase?.auth) {
+    errorBox.textContent = "No se pudo iniciar el servicio de acceso. Revisa la conexión o la configuración de Firebase y recarga.";
+    return;
+  }
+  if (submit) submit.disabled = false;
+  let authRevision = 0, lastAuthorizedUid = null, stopProfile = null;
 
   const auth = window.firebase.auth();
   window.rpmAuth = auth;
@@ -100,12 +112,10 @@ function initializeRpmAuth() {
     localStorage.removeItem(rememberedEmailKey);
     localStorage.removeItem(rememberUntilKey);
   }
-  document.body.classList.add("rpm-locked");
-  gate.classList.add("open");
-  gate.setAttribute("aria-hidden", "false");
-
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (submit?.disabled) return;
+    if (submit) submit.disabled = true;
     errorBox.textContent = "Validando acceso…";
     const email = form.email.value.trim();
     const password = form.password.value;
@@ -122,6 +132,8 @@ function initializeRpmAuth() {
       form.reset();
     } catch (error) {
       errorBox.textContent = authMessage(error);
+    } finally {
+      if (submit) submit.disabled = false;
     }
   });
 
@@ -131,10 +143,20 @@ function initializeRpmAuth() {
   });
 
   auth.onAuthStateChanged(async (user) => {
+    const revision = ++authRevision;
+    if(stopProfile){stopProfile();stopProfile=null;}
+    setLocked(true);
+    if (lastAuthorizedUid && lastAuthorizedUid !== user?.uid) { window.location.reload(); return; }
+    window.rpmCurrentProfile = null;
+    rpm122Me = null;
+    rpm122TeamUsers = [];
+    rpm122ContextPromise = null;
     if (!user) {
-      document.body.classList.add("rpm-locked");
-      gate.classList.add("open");
-      gate.setAttribute("aria-hidden", "false");
+      document.querySelectorAll(".modal-backdrop.open").forEach(modal => {
+        modal.classList.remove("open");
+        modal.setAttribute("aria-hidden", "true");
+      });
+      document.getElementById("newAction")?.setAttribute("aria-expanded", "false");
       sessionUser.textContent = "Sin sesión activa";
       sessionStatus.textContent = "Acceso protegido";
       return;
@@ -150,30 +172,40 @@ function initializeRpmAuth() {
     }
 
     try {
-      const profile = await window.rpmDb.collection("users").doc(user.uid).get();
+      const profile = await window.rpmDb.collection("users").doc(user.uid).get({source:"server"});
+      if (revision !== authRevision) return;
       if (!profile.exists) {
         errorBox.textContent = "La cuenta existe, pero todavía no tiene un perfil autorizado en el RPM.";
         await auth.signOut();
         return;
       }
       const role = profile.data().role;
-      if(profile.data().active===false || profile.data().status==="suspendido"){ errorBox.textContent="Tu cuenta está suspendida. Contacta al administrador."; await auth.signOut(); return; }
-      window.rpmCurrentProfile={uid:user.uid,...profile.data()};
+      if(profile.data().active!==true || (profile.data().status||"activo")!=="activo"){ errorBox.textContent="Tu cuenta está suspendida. Contacta al administrador."; await auth.signOut(); return; }
       const allowedRoles = ["superadmin", "admin", "administrador", "direccion", "broker", "consultor", "asesor", "vendedor", "cobranza", "consulta"];
       if (!allowedRoles.includes(role)) {
         errorBox.textContent = "Tu cuenta no tiene un rol autorizado para entrar al RPM.";
         await auth.signOut();
         return;
       }
+      lastAuthorizedUid = user.uid;
+      window.rpmCurrentProfile={...profile.data(),uid:user.uid};
       sessionUser.textContent = profile.data().name || user.email;
       sessionStatus.textContent = `Sesión activa · ${role}`;
       errorBox.textContent = "";
-      await loadRpmProperties();
-      await loadDevelopments();
-      gate.classList.remove("open");
-      gate.setAttribute("aria-hidden", "true");
-      document.body.classList.remove("rpm-locked");
+      rpm122ApplyUi();
+      setLocked(false);
+      const handleState = snap=>{
+        if(revision!==authRevision||snap.metadata?.fromCache)return;
+        if(!snap.exists||snap.data().active!==true||(snap.data().status||'activo')!=='activo'){
+          setLocked(true);window.rpmCurrentProfile=null;
+          void auth.signOut();
+        }
+      };
+      const profileRef=window.rpmDb.collection('users').doc(user.uid);
+      if(typeof profileRef.onSnapshot==='function')stopProfile=profileRef.onSnapshot(handleState,()=>{if(revision===authRevision){setLocked(true);void auth.signOut();}});
+      void Promise.allSettled([loadRpmProperties(), loadDevelopments(), loadCrm(), loadV10Data(), rpm68LoadPhone(), checkFirebaseConnection()]);
     } catch (error) {
+      if (revision !== authRevision) return;
       errorBox.textContent = "No se pudo validar el perfil. Confirma que las reglas de Firestore estén publicadas.";
       console.error("RPM profile validation error", error);
     }
@@ -181,7 +213,7 @@ function initializeRpmAuth() {
 }
 
 function parseMoney(value = "") { const n = Number(String(value).replace(/[^0-9.]/g, "")); return Number.isFinite(n) ? n : 0; }
-function publicPropertyVisible(property){ return property.active !== false && property.published !== false && !["Vendido","Rentado","No disponible","Apartado","En proceso de venta","En proceso de renta"].includes(property.status); }
+function publicPropertyVisible(property){ return property.active !== false && property.published === true && !["Vendido","Rentado","No disponible","Apartado","En proceso de venta","En proceso de renta"].includes(property.status); }
 function refreshPublicZoneFilter(){
   const el=document.querySelector('#publicZoneFilter'); if(!el)return; const current=el.value;
   const zones=[...new Set(properties.filter(publicPropertyVisible).map(p=>p.zone).filter(Boolean))].sort();
@@ -342,16 +374,6 @@ async function loadDevelopments() {
   try {
     const snap = await window.rpmDb.collection('developments').get();
     developments = snap.docs.map(d => ({...d.data(),id:d.id,demo:false}));
-    // Legacy records are migrated only by an authorized administrator.
-    // This never overwrites a previously edited public development.
-    const publicSnap = await window.rpmDb.collection('publicDevelopments').get();
-    const publishedIds = new Set(publicSnap.docs.map(d => d.id));
-    for (const dev of developments) {
-      if (dev.active !== false && dev.published === true && !publishedIds.has(dev.id)) {
-        try { await syncPublicDevelopment(dev.id, dev); }
-        catch (e) { console.warn('No se pudo migrar la publicación del desarrollo',dev.id,e); }
-      }
-    }
   } catch (error) {
     console.error('Error consultando developments',error);
     developments = [];
@@ -505,22 +527,13 @@ async function syncPublicProperty(propertyId, property) {
   }
 }
 
-async function reconcilePublicProperties(list = properties) {
-  if (!window.rpmDb) return;
-  const activeIds = new Set(list.filter(publicPropertyVisible).map((p) => p.id));
-  await Promise.all(list.map((property) => syncPublicProperty(property.id, property)));
-  // Limpia publicaciones huérfanas creadas por versiones anteriores.
-  const publicSnap = await window.rpmDb.collection("publicProperties").get();
-  await Promise.all(publicSnap.docs.filter((doc) => !activeIds.has(doc.id)).map((doc) => doc.ref.delete()));
-}
-
 async function ensureDemoPropertiesInFirestore() { return; }
 
 async function loadPublicProperties() {
   if (!window.rpmDb || document.body.classList.contains("confi-mode") || !propertyGrid) return;
   try {
     const snapshot = await window.rpmDb.collection("publicProperties").get();
-    properties = snapshot.docs.map((document) => ({ id: document.id, ...document.data(), active: true, published: true }));
+    properties = snapshot.docs.map((document) => ({ ...document.data(), id: document.id, published: document.data().published !== false }));
     renderProperties();
   } catch (error) {
     properties = [];
@@ -534,13 +547,8 @@ async function loadRpmProperties() {
   if (!window.rpmDb || !document.querySelector("#rpmPropertiesBody")) return;
   try {
     const snapshot = await window.rpmDb.collection("properties").get();
-    if (snapshot.empty) {
-      renderRpmProperties();
-      return;
-    }
     properties = snapshot.docs.map((document) => ({ id: document.id, active: document.data().active !== false, ...document.data() }));
     renderRpmProperties();
-    await reconcilePublicProperties(properties);
     showToast(`${properties.length} propiedades cargadas desde Firebase.`);
   } catch (error) {
     renderRpmProperties();
@@ -612,7 +620,7 @@ async function saveProperty(event) {
 async function togglePropertyPublication(propertyId) {
   const property = properties.find((item) => item.id === propertyId);
   if (!property || !window.rpmDb) return;
-  const next = property.published === false;
+  const next = property.published !== true;
   try {
     const updatedProperty = { ...property, published: next, active: property.active !== false };
     await window.rpmDb.collection("properties").doc(propertyId).set({ ...updatedProperty, updatedAt: window.firebase.firestore.FieldValue.serverTimestamp() }, { merge: true });
@@ -659,16 +667,19 @@ function rpmExamplePhoto(property){
   return RPM_EXAMPLE_PHOTOS[n<0?0:n];
 }
 function normalizeImageUrl(value) {
-  const placeholder=(window.location.pathname.includes("/rpm/")?"../":"")+"assets/property-placeholder.svg";
+  const placeholder=localAssetPrefix+"assets/property-placeholder.svg";
   if (!value) return placeholder;
   try {
-    const url = new URL(value);
-    if (url.hostname.includes("drive.google.com")) {
+    const input = String(value).trim();
+    const url = /^assets\//.test(input) ? new URL(input, document.baseURI) : new URL(input);
+    if (!['http:', 'https:'].includes(url.protocol)) return placeholder;
+    if (/^assets\//.test(input) && !url.pathname.startsWith(new URL('assets/', document.baseURI).pathname)) return placeholder;
+    if (url.hostname === "drive.google.com") {
       const match = url.pathname.match(/\/d\/([^/]+)/) || url.search.match(/[?&]id=([^&]+)/);
-      return match ? `https://drive.google.com/thumbnail?id=${match[1]}&sz=w1200` : value;
+      if(match) return `https://drive.google.com/thumbnail?id=${encodeURIComponent(decodeURIComponent(match[1]))}&sz=w1200`;
     }
-    if (url.hostname.includes("easybroker.com")) return placeholder;
-    return value;
+    if (url.hostname === "easybroker.com" || url.hostname.endsWith(".easybroker.com")) return placeholder;
+    return url.href.replace(/['"]/g, ch => ch === "'" ? "%27" : "%22");
   } catch {
     return placeholder;
   }
@@ -785,7 +796,7 @@ document.querySelector("#leadForm")?.addEventListener("submit", async (event) =>
   const website = String(data.get("website") || "").trim();
   if (website) { showToast("No se pudo procesar la solicitud."); return; }
   const message = String(data.get("message") || "").trim() || `Solicito información sobre ${propertyName}${propertyId ? ` (${propertyId})` : ""}.`;
-  if (name.length < 2 || normalizedPhone.length < 10 || !form.elements.consent.checked) {
+  if (name.length < 2 || !/^\d{10,15}$/.test(normalizedPhone) || !form.elements.consent.checked) {
     showToast("Revisa el nombre, el teléfono (10 dígitos) y el consentimiento."); return;
   }
   const submitButton = form.querySelector('button[type="submit"]');
@@ -842,7 +853,6 @@ document.querySelector("#heroContact")?.addEventListener("click", () => rpmOpenO
 document.querySelectorAll("[data-scroll]").forEach((button) => button.addEventListener("click", () => document.querySelector(`#${button.dataset.scroll}`).scrollIntoView({ behavior: "smooth" })));
 document.querySelector("#newLead")?.addEventListener("click", () => openLeadModal());
 
-document.querySelector("#logoutDemo")?.addEventListener("click", () => showToast("Sesión de demostración cerrada."));
 
 document.querySelector("#themeToggle")?.addEventListener("click", () => {
   const nextTheme = document.body.classList.contains("dark-mode") ? "light" : "dark";
@@ -872,14 +882,8 @@ if (logoSettingsForm) {
     showToast("Logo original restaurado.");
   });
 }
-searchInput.addEventListener("input", renderProperties);
-typeSelect.addEventListener("change", renderProperties);
-initializeFirebaseTestConnection();
-initializeRpmAuth();
-if (!document.body.classList.contains("confi-mode")) {
-  loadPublicDevelopments();
-  loadPublicProperties();
-}
+searchInput?.addEventListener("input", renderProperties);
+typeSelect?.addEventListener("change", renderProperties);
 applyTheme();
 applySavedLogo();
 if (document.body.classList.contains("confi-mode")) renderProperties();
@@ -1010,7 +1014,7 @@ let rpmLeafletMap = null;
 let rpmMapLayer = null;
 let editingZoneId = null;
 
-function hasCoordinates(item){ return Number.isFinite(Number(item?.latitude)) && Number.isFinite(Number(item?.longitude)); }
+function hasCoordinates(item){ return v1206Coords(item); }
 function zoneName(id){ return rpmZones.find(z=>z.id===id)?.name || ''; }
 function refreshZoneSelectors(){
   const opts = rpmZones.filter(z=>z.active!==false).map(z=>`<option value="${escapeHtml(z.id)}">${escapeHtml(z.name)}</option>`).join('');
@@ -1032,18 +1036,24 @@ function renderZones(){
   const gs=document.getElementById('geoStats'); if(gs){const p=properties.filter(x=>x.active!==false&&hasCoordinates(x)).length,d=developments.filter(x=>x.active!==false&&hasCoordinates(x)).length;gs.innerHTML=`<div><strong>${rows.length}</strong><span>Zonas activas</span></div><div><strong>${p}</strong><span>Propiedades geolocalizadas</span></div><div><strong>${d}</strong><span>Desarrollos geolocalizados</span></div><div><strong>${properties.filter(x=>x.locationPrivacy==='approximate').length+developments.filter(x=>x.locationPrivacy==='approximate').length}</strong><span>Ubicaciones aproximadas</span></div>`;}
 }
 function initGeoMap(){
-  const el=document.getElementById('rpmMap'); if(!el||!window.L)return;
+  const el=document.getElementById('rpmMap'); if(!el||!el.closest('.active-panel')||!window.L)return;
   if(!rpmLeafletMap){rpmLeafletMap=L.map(el,{scrollWheelZoom:true}).setView([20.8169,-102.7635],13);L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(rpmLeafletMap);rpmMapLayer=L.layerGroup().addTo(rpmLeafletMap);}
   setTimeout(()=>rpmLeafletMap.invalidateSize(),80);
 }
 function renderGeoMap(){
+  const status=document.getElementById('rpmMapStatus');
+  if(!status?.closest('.active-panel'))return;
+  if(!window.L){status.textContent='No se pudo iniciar el mapa. Recarga esta página.';return;}
   initGeoMap(); if(!rpmLeafletMap||!rpmMapLayer)return; rpmMapLayer.clearLayers();
   const type=document.getElementById('mapEntityFilter')?.value||'all', zid=document.getElementById('mapZoneFilter')?.value||'all';
   const items=[];
   if(type==='all'||type==='property') properties.filter(x=>x.active!==false&&hasCoordinates(x)&&(zid==='all'||x.zoneId===zid)).forEach(x=>items.push({...x,_kind:'Propiedad'}));
   if(type==='all'||type==='development') developments.filter(x=>x.active!==false&&hasCoordinates(x)&&(zid==='all'||x.zoneId===zid)).forEach(x=>items.push({...x,_kind:'Desarrollo'}));
   if(type==='all'||type==='zone')rpmZones.filter(z=>z.active!==false&&hasCoordinates(z)&&(zid==='all'||z.id===zid)).forEach(z=>{const pin=L.divIcon({className:'rpm-zone-pin',html:'<span style="display:block;background:#e69b30;border:3px solid white;border-radius:50%;width:18px;height:18px;box-shadow:0 2px 8px #0005"></span>',iconSize:[24,24]});L.marker([Number(z.latitude),Number(z.longitude)],{icon:pin}).addTo(rpmMapLayer).bindPopup('<strong>Zona: '+escapeHtml(z.name)+'</strong><br>'+escapeHtml(z.municipality||''));});items.forEach(x=>{const m=L.marker([Number(x.latitude),Number(x.longitude)]).addTo(rpmMapLayer);m.bindPopup(`<div class="geo-popup"><strong>${escapeHtml(x.name||'Sin nombre')}</strong><small>${x._kind} · ${escapeHtml(zoneName(x.zoneId)||x.zone||x.city||'Sin zona')}</small><small>${escapeHtml(x.status||x.type||'')}</small><small>Privacidad: ${x.locationPrivacy==='approximate'?'Aproximada':x.locationPrivacy==='private'?'Privada':'Exacta'}</small></div>`)});
-  if(items.length){const bounds=L.latLngBounds(items.map(x=>[Number(x.latitude),Number(x.longitude)]));rpmLeafletMap.fitBounds(bounds.pad(.18),{maxZoom:15});}
+  const pins=rpmMapLayer.getLayers();
+  status.textContent=pins.length?'':'No hay registros con coordenadas para estos filtros.';
+  rpmLeafletMap.invalidateSize();
+  if(pins.length)rpmLeafletMap.fitBounds(L.latLngBounds(pins.map(x=>x.getLatLng())),{maxZoom:15,padding:[20,20]});
 }
 function openZoneModal(id=''){const m=document.getElementById('zoneModal'),f=document.getElementById('zoneForm');if(!m||!f)return;editingZoneId=id||null;f.reset();const z=rpmZones.find(x=>x.id===id);if(z)['name','municipality','advisor','latitude','longitude','description'].forEach(k=>{if(f.elements[k]&&z[k]!==undefined)f.elements[k].value=z[k]});document.getElementById('zoneModalTitle').textContent=z?'Editar zona comercial':'Nueva zona comercial';m.classList.add('open');m.setAttribute('aria-hidden','false')}
 function closeZoneModal(){const m=document.getElementById('zoneModal');if(m){m.classList.remove('open');m.setAttribute('aria-hidden','true')}}
@@ -1057,38 +1067,117 @@ document.getElementById('zoneForm')?.addEventListener('submit',saveZone);
 document.querySelectorAll('[data-close-zone-modal]').forEach(b=>b.addEventListener('click',closeZoneModal));
 document.getElementById('mapEntityFilter')?.addEventListener('change',renderGeoMap);
 document.getElementById('mapZoneFilter')?.addEventListener('change',renderGeoMap);
-document.querySelector('[data-panel="mapsPanel"]')?.addEventListener('click',()=>{loadZones();setTimeout(renderGeoMap,120)});
-setTimeout(loadZones,1200);
+document.querySelector('[data-panel="mapsPanel"]')?.addEventListener('click',()=>{renderGeoMap();void Promise.allSettled([loadZones(),loadRpmProperties(),loadDevelopments()]).then(renderGeoMap)});
+
 // V7.0 - CRM inmobiliario
 const CRM_STAGES=['Nuevo','Contactado','Calificado','Visita agendada','Negociación','Cerrado','Perdido'];
 // V12.2 · CRM jerárquico y propiedad comercial de datos.
-let rpm122Me=null, rpm122TeamUsers=[];
+let rpm122Me=null, rpm122TeamUsers=[], rpm122ContextPromise=null;
 function rpm122Role(r){return r==='admin'?'administrador':r==='asesor'?'consultor':r;}
 function rpm122IsAdmin(){return ['superadmin','administrador'].includes(rpm122Role(rpm122Me?.role));}
 function rpm122TeamPathFor(u){const ancestors=Array.isArray(u?.ancestorUids)?u.ancestorUids:[];return [...new Set([...ancestors,u?.uid].filter(Boolean))];}
-async function rpm122LoadContext(){if(rpm122Me)return rpm122Me;try{rpm122Me=await rpm121Api('/me');const r=rpm122Role(rpm122Me.role);if(r==='vendedor'){rpm122TeamUsers=[rpm122Me];}else{try{const data=await rpm121Api('/users');rpm122TeamUsers=[rpm122Me,...(data.users||[]).filter(u=>u.uid!==rpm122Me.uid)];}catch{rpm122TeamUsers=[rpm122Me];}}rpm122ApplyUi();return rpm122Me;}catch(e){console.warn('Contexto jerárquico CRM no disponible',e);rpm122Me=window.rpmCurrentProfile||null;rpm122TeamUsers=rpm122Me?[rpm122Me]:[];rpm122ApplyUi();return rpm122Me;}}
-function rpm122ApplyUi(){const r=rpm122Role(rpm122Me?.role);const leadManager=['superadmin','administrador','direccion','broker','consultor'].includes(r);document.querySelectorAll('[data-panel="interestsPanel"]').forEach(b=>b.hidden=!leadManager);const p=document.getElementById('interestsPanel');if(p&&!leadManager)p.hidden=true;const readOnly=r==='consulta';['newCrmContact'].forEach(id=>{const el=document.getElementById(id);if(el)el.hidden=readOnly;});}
+async function rpm122LoadContext(){
+  const profile=window.rpmCurrentProfile;
+  if (!profile || window.rpmAuth?.currentUser?.uid !== profile.uid) return null;
+  if (rpm122ContextPromise) return rpm122ContextPromise;
+  rpm122ContextPromise=(async()=>{
+    let me=profile, users=[];
+    try {
+      me=await rpm121Api('/me');
+      if(me.uid!==profile.uid) me=profile;
+      if(rpm122Role(me.role)!=='vendedor') {
+        try { const result=await rpm121Api('/users'); users=Array.isArray(result.users)?result.users:[]; }
+        catch { /* El perfil autenticado permite trabajar con los prospectos disponibles. */ }
+      }
+    } catch { /* El servicio de equipos puede no estar publicado en una vista previa. */ }
+    if (window.rpmCurrentProfile !== profile || window.rpmAuth?.currentUser?.uid !== profile.uid) return null;
+    rpm122Me=me;
+    rpm122TeamUsers=[me,...users.filter(u=>u?.uid && u.uid!==me.uid)];
+    rpm122ApplyUi();
+    return me;
+  })();
+  return rpm122ContextPromise;
+}
+function rpm122ApplyUi(){const r=rpm122Role(rpm122Me?.role||window.rpmCurrentProfile?.role);const leadManager=['superadmin','administrador'].includes(r);document.querySelectorAll('[data-panel="interestsPanel"]').forEach(b=>b.hidden=!leadManager);const p=document.getElementById('interestsPanel');if(p)p.hidden=!leadManager;const readOnly=r==='consulta';['newCrmContact','newOperation','newCollectionAccount'].forEach(id=>{const el=document.getElementById(id);if(el)el.hidden=readOnly;});}
 function rpm122Assignee(uid){return rpm122TeamUsers.find(u=>u.uid===uid)||((rpm122Me?.uid===uid)?rpm122Me:null);}
 function rpm122FillAssignees(selected=''){const el=document.getElementById('crmAssigneeSelect');if(!el)return;const rows=rpm122TeamUsers.filter(u=>u.active!==false&&u.status!=='suspendido');el.innerHTML=rows.map(u=>`<option value="${crmEsc(u.uid)}">${crmEsc(u.name||u.folio||u.email||u.uid)} · ${crmEsc(RPM121_ROLE_LABELS[u.role]||u.role||'Usuario')}</option>`).join('');const preferred=selected&&rows.some(u=>u.uid===selected)?selected:(rpm122Me?.uid||rows[0]?.uid||'');el.value=preferred;}
 function rpm122OwnershipFor(uid){const u=rpm122Assignee(uid)||rpm122Me||{};return {ownerUid:u.uid||'',ownerName:u.name||u.folio||u.email||'Sin asignar',owner:u.name||u.folio||u.email||'Sin asignar',brokerUid:u.rootBrokerUid||((rpm122Role(u.role)==='broker')?u.uid:(rpm122Me?.rootBrokerUid||'')),teamPath:rpm122TeamPathFor(u)};}
-function rpm122CrmQuery(collection){let q=rpmDb.collection(collection);if(!rpm122IsAdmin()&&rpm122Me?.uid)q=q.where('teamPath','array-contains',rpm122Me.uid);return q;}
-async function rpm122SyncActivitiesOwnership(contactId,own){if(!rpm122IsAdmin()||!contactId)return;try{const snap=await rpmDb.collection('crmActivities').where('contactId','==',contactId).limit(400).get();if(snap.empty)return;const batch=rpmDb.batch();snap.docs.forEach(d=>batch.update(d.ref,{ownerUid:own.ownerUid,ownerName:own.ownerName,owner:own.owner,brokerUid:own.brokerUid,teamPath:own.teamPath}));await batch.commit();}catch(e){console.warn('No se pudo migrar propiedad de actividades históricas',e);}}
+function rpm122CrmQuery(collection){
+ const u=window.rpmCurrentProfile;
+ if(!u?.uid)throw Error('Sesión no disponible');
+ const q=rpmDb.collection(collection);
+ return ['superadmin','administrador'].includes(rpm122Role(u.role))?q:q.where('teamPath','array-contains',u.uid);
+}
+function rpmScopedQuery(name){
+ return ['crmContacts','crmActivities','operations','collections','collectionPayments','documents'].includes(name)?rpm122CrmQuery(name):rpmDb.collection(name);
+}
+function rpmCopyOwnership(row){
+ return {ownerUid:row?.ownerUid||'',teamPath:Array.isArray(row?.teamPath)?row.teamPath:[],ownerName:row?.ownerName||row?.owner||''};
+}
+function rpmSortRecent(rows,field){
+ const millis=v=>v?.toMillis?.()||Date.parse(v||'')||0;
+ return rows.sort((a,b)=>millis(b[field])-millis(a[field]));
+}
+
 let crmContacts=[], crmActivities=[], editingCrmId=null, activeCrmId=null;
 let crmView='active', crmDraggingId=null;
 function crmEsc(v){return escapeHtml(String(v??''))}
 function crmDate(v){if(!v)return 'Sin fecha';try{const d=v.toDate?v.toDate():new Date(v);return d.toLocaleString('es-MX',{dateStyle:'medium',timeStyle:'short'})}catch{return 'Sin fecha'}}
-async function loadCrm(){const box=document.getElementById('crmKanban');if(!box)return;if(!window.rpmDb){renderCrm();return}try{await rpm122LoadContext();const cq=rpm122CrmQuery('crmContacts'),aq=rpm122CrmQuery('crmActivities');const [c,a]=await Promise.all([cq.limit(250).get(),aq.limit(500).get()]);crmContacts=c.docs.map(d=>({id:d.id,...d.data()})).sort((x,y)=>String(y.updatedAt?.seconds||'').localeCompare(String(x.updatedAt?.seconds||'')));crmActivities=a.docs.map(d=>({id:d.id,...d.data()}));renderCrm()}catch(e){console.error('CRM load',e);box.innerHTML='<div class="empty-state glass-panel"><h3>No se pudo cargar el CRM jerárquico</h3><p>Verifica V12.2, el servicio de equipos y las reglas de Firestore.</p></div>'}}
+async function loadCrm(){const box=document.getElementById('crmKanban');if(!box)return;if(!window.rpmDb){renderCrm();return}try{if(!await rpm122LoadContext())return;const cq=rpm122CrmQuery('crmContacts'),aq=rpm122CrmQuery('crmActivities');const [c,a]=await Promise.all([cq.limit(250).get(),aq.limit(500).get()]);crmContacts=c.docs.map(d=>({id:d.id,...d.data()})).sort((x,y)=>String(y.updatedAt?.seconds||'').localeCompare(String(x.updatedAt?.seconds||'')));crmActivities=a.docs.map(d=>({id:d.id,...d.data()}));renderCrm()}catch(e){console.error('CRM load',e);box.innerHTML='<div class="empty-state glass-panel"><h3>No se pudo cargar el CRM jerárquico</h3><p>Verifica V12.2, el servicio de equipos y las reglas de Firestore.</p></div>'}}
 function filteredCrm(){const q=(document.getElementById('crmSearch')?.value||'').toLowerCase().trim(),owner=document.getElementById('crmOwnerFilter')?.value||'all',type=document.getElementById('crmTypeFilter')?.value||'all';return crmContacts.filter(c=>c.active!==false&&!c.deleted&&(!q||[c.name,c.phone,c.email,c.propertyName,c.ownerName,c.owner].some(x=>String(x||'').toLowerCase().includes(q)))&&(owner==='all'||(c.ownerName||c.owner)===owner)&&(type==='all'||c.contactType===type))}
 function crmCard(c){return `<article class="crm-contact-card" draggable="${crmView==='active'?'true':'false'}" data-crm-id="${crmEsc(c.id)}" tabindex="0"><div class="crm-card-title"><strong>${crmEsc(c.name||'Sin nombre')}</strong>${crmView==='active'?'<span class="crm-drag-hint" title="Arrastra a otra etapa">⠿ Mover</span>':''}</div><small>${crmEsc(c.propertyName||c.contactType||'Sin inmueble relacionado')}</small><div class="crm-contact-meta"><span class="tag blue">${crmEsc(c.contactType||'Nuevo')}</span>${(c.ownerName||c.owner)?`<span class="tag green">${crmEsc(c.ownerName||c.owner)}</span>`:''}</div><span class="crm-contact-next">${crmEsc(c.nextAction||'Sin próxima acción')}${c.nextActionAt?' · '+crmDate(c.nextActionAt):''}</span></article>`}
 function renderCrm(){const badge=document.getElementById('crmSidebarCount');if(badge)badge.textContent=String(crmContacts.filter(c=>c.active!==false&&!c.deleted&&!c.archived).length);const box=document.getElementById('crmKanban');if(!box)return;const all=filteredCrm(),active=all.filter(c=>!c.archived&&!['Cerrado','Perdido'].includes(c.stage)),finalized=all.filter(c=>!c.archived&&['Cerrado','Perdido'].includes(c.stage)),archived=all.filter(c=>c.archived===true);const counts={active:active.length,finalized:finalized.length,archived:archived.length};document.querySelectorAll('[data-crm-view]').forEach(b=>{b.classList.toggle('is-selected',b.dataset.crmView===crmView);const n=b.querySelector('.crm-view-count');if(n)n.textContent=counts[b.dataset.crmView]});const owners=[...new Set(crmContacts.map(x=>x.ownerName||x.owner).filter(Boolean))].sort(),of=document.getElementById('crmOwnerFilter');if(of){const v=of.value;of.innerHTML='<option value="all">Todos los responsables</option>'+owners.map(x=>`<option>${crmEsc(x)}</option>`).join('');of.value=owners.includes(v)||v==='all'?v:'all'}const sum=document.getElementById('crmSummary');if(sum){const due=active.filter(x=>x.nextActionAt&&new Date(x.nextActionAt)<=new Date()).length;sum.innerHTML=`<div><strong>${active.length}</strong><span>En seguimiento</span></div><div><strong>${finalized.length}</strong><span>Finalizados</span></div><div><strong>${archived.length}</strong><span>Archivados</span></div><div><strong>${due}</strong><span>Acciones vencidas / hoy</span></div>`}const rows=crmView==='active'?active:crmView==='finalized'?finalized:archived;if(crmView==='active'){box.innerHTML=CRM_STAGES.slice(0,5).map(stage=>{const arr=rows.filter(x=>(x.stage||'Nuevo')===stage);return `<section class="crm-stage" data-drop-stage="${crmEsc(stage)}"><div class="crm-stage-head"><span>${stage}</span><b>${arr.length}</b></div>${arr.map(crmCard).join('')||'<div class="crm-empty">Arrastra aquí un prospecto</div>'}</section>`}).join('')+`<section class="crm-stage crm-final-drop" data-drop-stage="Cerrado"><div class="crm-stage-head">Finalizar: Cerrado</div><div class="crm-empty">Suelta aquí para finalizar</div></section><section class="crm-stage crm-final-drop" data-drop-stage="Perdido"><div class="crm-stage-head">Finalizar: Perdido</div><div class="crm-empty">Suelta aquí para finalizar</div></section>`}else{box.innerHTML=`<div class="crm-record-grid">${rows.map(c=>`<div class="crm-record">${crmCard(c)}<small>Etapa: ${crmEsc(c.stage||'Nuevo')}</small><button type="button" class="secondary-button crm-archive-action" data-action="${crmView==='finalized'?'archive':'restore'}" data-id="${crmEsc(c.id)}">${crmView==='finalized'?'Archivar':'Restaurar al CRM'}</button></div>`).join('')||'<div class="crm-empty">No hay contactos en esta sección.</div>'}</div>`}box.querySelectorAll('[data-crm-id]').forEach(el=>{el.addEventListener('click',e=>{if(e.target.closest('button'))return;openCrmDetail(el.dataset.crmId)});el.addEventListener('keydown',e=>{if(e.key==='Enter')openCrmDetail(el.dataset.crmId)});el.addEventListener('dragstart',e=>{if(crmView!=='active'){e.preventDefault();return;}crmDraggingId=el.dataset.crmId;e.dataTransfer.setData('text/plain',crmDraggingId);e.dataTransfer.effectAllowed='move';el.classList.add('is-dragging')});el.addEventListener('dragend',()=>{crmDraggingId=null;el.classList.remove('is-dragging')})});box.querySelectorAll('[data-drop-stage]').forEach(el=>{el.addEventListener('dragover',e=>{e.preventDefault();el.classList.add('drag-over')});el.addEventListener('dragleave',()=>el.classList.remove('drag-over'));el.addEventListener('drop',async e=>{e.preventDefault();el.classList.remove('drag-over');const id=e.dataTransfer.getData('text/plain')||crmDraggingId;await crmMoveStage(id,el.dataset.dropStage)})});box.querySelectorAll('[data-action]').forEach(b=>b.addEventListener('click',async e=>{e.stopPropagation();await crmSetArchived(b.dataset.id,b.dataset.action==='archive')}))}
 async function crmMoveStage(id,stage){const c=crmContacts.find(x=>x.id===id);if(!c||!CRM_STAGES.includes(stage)||c.stage===stage)return;if(['Cerrado','Perdido'].includes(stage)&&!window.confirm(`¿Marcar a ${c.name||'este contacto'} como ${stage}? Quedará en Finalizados.`))return;const old=c.stage;c.stage=stage;renderCrm();try{await rpmDb.collection('crmContacts').doc(id).update({stage,archived:false,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});await rpmDb.collection('crmActivities').add({contactId:id,type:'Cambio de etapa',summary:`${old||'Nuevo'} → ${stage}`,ownerUid:c.ownerUid||'',ownerName:c.ownerName||c.owner||'',teamPath:Array.isArray(c.teamPath)?c.teamPath:[],brokerUid:c.brokerUid||'',actorUid:rpm122Me?.uid||'',createdAt:firebase.firestore.FieldValue.serverTimestamp()});await loadCrm();showToast('Etapa actualizada.')}catch(err){console.error('CRM cambio de etapa',err);c.stage=old;renderCrm();showToast('No se pudo cambiar la etapa en Firebase.')}}
 async function crmSetArchived(id,archive){const c=crmContacts.find(x=>x.id===id);if(!c)return;if(archive&&!['Cerrado','Perdido'].includes(c.stage)){showToast('Primero finaliza el contacto.');return}if(!window.confirm(archive?`¿Archivar a ${c.name}? Sus datos e historial se conservarán.`:`¿Restaurar a ${c.name} a la etapa Contactado?`))return;const previous={archived:c.archived,stage:c.stage};c.archived=archive;if(!archive)c.stage='Contactado';renderCrm();try{await rpmDb.collection('crmContacts').doc(id).update({archived:archive,...(!archive?{stage:'Contactado'}:{}),updatedAt:firebase.firestore.FieldValue.serverTimestamp()});await rpmDb.collection('crmActivities').add({contactId:id,type:archive?'Archivado':'Restauración',summary:archive?'Contacto archivado':'Contacto restaurado a Contactado',ownerUid:c.ownerUid||'',ownerName:c.ownerName||c.owner||'',teamPath:Array.isArray(c.teamPath)?c.teamPath:[],brokerUid:c.brokerUid||'',actorUid:rpm122Me?.uid||'',createdAt:firebase.firestore.FieldValue.serverTimestamp()});await loadCrm()}catch(err){console.error(err);Object.assign(c,previous);renderCrm();showToast('No se pudo actualizar el archivo.') }}
 document.addEventListener('click', e=>{const b=e.target.closest('[data-crm-view]');if(!b)return;crmView=b.dataset.crmView;renderCrm();});
-async function openCrmModal(id='',seed={}){const m=document.getElementById('crmContactModal'),f=document.getElementById('crmContactForm');if(!m||!f)return;await rpm122LoadContext();editingCrmId=id||null;f.reset();const c=id?crmContacts.find(x=>x.id===id):seed;['sourceLeadId','name','phone','email','contactType','stage','propertyName','nextAction','nextActionAt','source','preferences','notes'].forEach(k=>{if(f.elements[k]&&c?.[k]!=null)f.elements[k].value=c[k]});rpm122FillAssignees(c?.ownerUid||rpm122Me?.uid||'');document.getElementById('crmContactModalTitle').textContent=id?'Editar contacto':'Nuevo contacto';m.classList.add('open');m.setAttribute('aria-hidden','false')}
+async function openCrmModal(id='',seed={}){const m=document.getElementById('crmContactModal'),f=document.getElementById('crmContactForm');if(!m||!f)return;if(!await rpm122LoadContext()){showToast("No hay una sesión autorizada para el CRM.");return;}editingCrmId=id||null;f.reset();const c=id?crmContacts.find(x=>x.id===id):seed;['sourceLeadId','name','phone','email','contactType','stage','propertyName','nextAction','nextActionAt','source','preferences','notes'].forEach(k=>{if(f.elements[k]&&c?.[k]!=null)f.elements[k].value=c[k]});rpm122FillAssignees(c?.ownerUid||rpm122Me?.uid||'');f.elements.ownerUid.disabled=!!id;document.getElementById('crmContactModalTitle').textContent=id?'Editar contacto':'Nuevo contacto';m.classList.add('open');m.setAttribute('aria-hidden','false')}
 function closeCrmModal(){const m=document.getElementById('crmContactModal');m?.classList.remove('open');m?.setAttribute('aria-hidden','true')}
-async function saveCrmContact(e){e.preventDefault();if(!window.rpmDb){showToast('Firebase no está disponible.');return}await rpm122LoadContext();const d=Object.fromEntries(new FormData(e.currentTarget).entries()),old=editingCrmId?crmContacts.find(c=>c.id===editingCrmId):null,own=rpm122OwnershipFor(d.ownerUid||old?.ownerUid||rpm122Me?.uid),rec={name:d.name.trim(),phone:d.phone.trim(),email:d.email.trim(),contactType:d.contactType,stage:d.stage,...own,propertyName:d.propertyName.trim(),nextAction:d.nextAction.trim(),nextActionAt:d.nextActionAt||'',source:d.source.trim()||'Manual',preferences:d.preferences.trim(),notes:d.notes.trim(),sourceLeadId:d.sourceLeadId||'',active:true,deleted:old?.deleted===true,archived:editingCrmId?(old?.archived===true):false,updatedAt:firebase.firestore.FieldValue.serverTimestamp()};try{let ref;if(editingCrmId){ref=rpmDb.collection('crmContacts').doc(editingCrmId);await ref.update(rec);await rpm122SyncActivitiesOwnership(editingCrmId,own)}else{rec.createdByUid=rpm122Me?.uid||'';rec.createdAt=firebase.firestore.FieldValue.serverTimestamp();ref=await rpmDb.collection('crmContacts').add(rec);await rpmDb.collection('crmActivities').add({contactId:ref.id,type:'Alta',summary:'Contacto creado en CRM',...own,actorUid:rpm122Me?.uid||'',createdAt:firebase.firestore.FieldValue.serverTimestamp()});if(rec.sourceLeadId)await rpmDb.collection('publicLeads').doc(rec.sourceLeadId).update({followUpStatus:'crm',status:'atendido'})}closeCrmModal();await Promise.all([loadCrm(),loadPublicLeadsInbox()]);showToast(editingCrmId?'Contacto actualizado.':'Contacto agregado al CRM.')}catch(err){console.error(err);showToast('No se pudo guardar. Revisa permisos jerárquicos V12.2.')}}
+async function saveCrmContact(e){
+ e.preventDefault();
+ const f=e.currentTarget,button=f.querySelector('[type=submit]'),id=editingCrmId;
+ if(!rpmCanWriteRecords()||!window.rpmDb||button.disabled)return;
+ button.disabled=true;
+ try{
+   if(!await rpm122LoadContext())throw Error('Inicia sesión de nuevo.');
+   const d=Object.fromEntries(new FormData(f).entries());
+   const old=id?crmContacts.find(c=>c.id===id):null;
+   if(id&&!old)throw Error('Contacto no disponible.');
+   if(!id&&!rpm122Assignee(d.ownerUid))throw Error('Elige un responsable activo.');
+   const own=id?{}:rpm122OwnershipFor(d.ownerUid);
+   const ts=firebase.firestore.FieldValue.serverTimestamp();
+   const rec={name:d.name.trim(),phone:d.phone.trim(),email:d.email.trim(),contactType:d.contactType,stage:d.stage,
+     ...own,propertyName:d.propertyName.trim(),nextAction:d.nextAction.trim(),nextActionAt:d.nextActionAt||'',
+     source:d.source.trim()||'Manual',preferences:d.preferences.trim(),notes:d.notes.trim(),updatedAt:ts};
+   if(id)await rpmDb.collection('crmContacts').doc(id).update(rec);
+   else{
+     const leadId=d.sourceLeadId||'';
+     if(leadId&&!rpm122IsAdmin())throw Error('La asignación de solicitudes es de Administración.');
+     const contacts=rpmDb.collection('crmContacts'),ref=leadId?contacts.doc('portal-'+leadId):contacts.doc();
+     const act=rpmDb.collection('crmActivities').doc();
+     Object.assign(rec,{sourceLeadId:leadId,active:true,deleted:false,archived:false,createdByUid:rpm122Me.uid,createdAt:ts});
+     const history={contactId:ref.id,type:'Alta',summary:'Contacto creado en CRM',...own,actorUid:rpm122Me.uid,createdAt:ts};
+     if(leadId){
+       const inbox=rpmDb.collection('publicLeads').doc(leadId);
+       await rpmDb.runTransaction(async tx=>{
+         const src=await tx.get(inbox);
+         if(!src.exists||src.data().followUpStatus==='crm')throw Error('Ya se asignó esta solicitud.');
+         tx.set(ref,rec);tx.set(act,history);tx.update(inbox,{followUpStatus:'crm',status:'atendido'});
+       });
+     }else{
+       const batch=rpmDb.batch();batch.set(ref,rec);batch.set(act,history);await batch.commit();
+     }
+   }
+   closeCrmModal();await loadCrm();if(rpm122IsAdmin())await loadPublicLeadsInbox();
+   showToast(id?'Contacto actualizado.':'Contacto agregado al CRM.');
+ }catch(err){console.error('Guardar contacto',err);showToast(err.code?rpmWriteError(err,'No se pudo guardar.'):err.message||'No se pudo guardar.');}
+ finally{button.disabled=false;}
+}
 async function convertLeadToCrm(id){if(!window.rpmDb)return;try{const s=await rpmDb.collection('publicLeads').doc(id).get();if(!s.exists)return;const l=s.data();const dup=crmContacts.find(c=>c.sourceLeadId===id)||(l.normalizedPhone&&crmContacts.find(c=>String(c.phone||'').replace(/\D/g,'')===l.normalizedPhone&&c.propertyName===l.propertyName));if(dup){openCrmDetail(dup.id);showToast('Este interesado ya está en el CRM.');return}openCrmModal('',{sourceLeadId:id,name:l.name,phone:l.phone,email:l.email||'',contactType:'Nuevo',stage:'Nuevo',propertyName:l.propertyName||'',source:l.source||'Portal',notes:l.message||'',nextAction:'Primer contacto'})}catch(e){console.error(e);showToast('No se pudo preparar el contacto.')}}
-function openCrmDetail(id){const c=crmContacts.find(x=>x.id===id),m=document.getElementById('crmDetailModal'),box=document.getElementById('crmDetailContent');if(!c||!m||!box)return;activeCrmId=id;const acts=crmActivities.filter(a=>a.contactId===id);box.innerHTML=`<div class="crm-detail-head"><span class="eyebrow">EXPEDIENTE COMERCIAL</span><h3>${crmEsc(c.name)}</h3><p>${crmEsc(c.phone)}${c.email?' · '+crmEsc(c.email):''}</p></div><div class="crm-detail-grid"><div><small>Etapa</small><strong>${crmEsc(c.stage||'Nuevo')}</strong></div><div><small>Perfil</small><strong>${crmEsc(c.contactType||'Nuevo')}</strong></div><div><small>Interés</small><strong>${crmEsc(c.propertyName||'Sin inmueble')}</strong></div><div><small>Responsable</small><strong>${crmEsc(c.ownerName||c.owner||'Sin asignar')}</strong></div><div><small>Próxima acción</small><strong>${crmEsc(c.nextAction||'Sin definir')}</strong><small>${crmDate(c.nextActionAt)}</small></div><div><small>Fuente</small><strong>${crmEsc(c.source||'Manual')}</strong></div></div><div class="crm-card-actions"><button class="primary-button" id="crmEditCurrent">Editar ficha</button><button class="secondary-button" id="crmWhatsappCurrent">WhatsApp</button><button class="secondary-button crm-delete-button" id="crmDeleteCurrent" type="button">Eliminar prospecto</button></div><h4>Registrar actividad</h4><form id="crmActivityForm" class="crm-activity-form"><select name="type"><option>Llamada</option><option>WhatsApp</option><option>Nota</option><option>Cita</option><option>Visita</option><option>Correo</option></select><input name="when" type="datetime-local"/><input name="summary" required placeholder="Resultado / próxima acción"/><button class="primary-button">Guardar</button></form><h4>Historial</h4><div class="crm-timeline">${acts.map(a=>`<div class="crm-activity"><strong>${crmEsc(a.type||'Actividad')}</strong><small>${crmDate(a.createdAt)}</small><div>${crmEsc(a.summary||'')}</div></div>`).join('')||'<div class="crm-empty">Sin actividades registradas.</div>'}</div>`;box.querySelector('#crmEditCurrent').onclick=()=>{m.classList.remove('open');openCrmModal(id)};box.querySelector('#crmWhatsappCurrent').onclick=()=>rpmOpenOfficialWhatsapp('Hola '+(c.name||'')+', doy seguimiento a tu interés en '+(c.propertyName||'nuestra oferta inmobiliaria')+'.');box.querySelector('#crmDeleteCurrent').onclick=()=>rpm222DeleteCrm(id);box.querySelector('#crmActivityForm').onsubmit=saveCrmActivity;m.classList.add('open');m.setAttribute('aria-hidden','false')}
+function openCrmDetail(id, operationId=''){const c=crmContacts.find(x=>x.id===id),m=document.getElementById('crmDetailModal'),box=document.getElementById('crmDetailContent');if(!c||!m||!box)return;activeCrmId=id;const acts=crmActivities.filter(a=>a.contactId===id);box.innerHTML=`<div class="crm-detail-head"><span class="eyebrow">EXPEDIENTE COMERCIAL</span><h3>${crmEsc(c.name)}</h3><p>${crmEsc(c.phone)}${c.email?' · '+crmEsc(c.email):''}</p></div><div class="crm-detail-grid"><div><small>Etapa</small><strong>${crmEsc(c.stage||'Nuevo')}</strong></div><div><small>Perfil</small><strong>${crmEsc(c.contactType||'Nuevo')}</strong></div><div><small>Interés</small><strong>${crmEsc(c.propertyName||'Sin inmueble')}</strong></div><div><small>Responsable</small><strong>${crmEsc(c.ownerName||c.owner||'Sin asignar')}</strong></div><div><small>Próxima acción</small><strong>${crmEsc(c.nextAction||'Sin definir')}</strong><small>${crmDate(c.nextActionAt)}</small></div><div><small>Fuente</small><strong>${crmEsc(c.source||'Manual')}</strong></div></div><div class="crm-card-actions">${operationId?'<button class="secondary-button" id="crmBackOperation" type="button">Volver al expediente de operación</button>':''}<button class="primary-button" id="crmEditCurrent">Editar ficha</button><button class="secondary-button" id="crmWhatsappCurrent">WhatsApp</button><button class="secondary-button crm-delete-button" id="crmDeleteCurrent" type="button">Eliminar prospecto</button></div><h4>Registrar acción</h4><form id="crmActivityForm" class="crm-activity-form"><select name="type"><option>Llamada</option><option>WhatsApp</option><option>Nota</option><option>Cita</option><option>Visita</option><option>Correo</option></select><input name="when" type="datetime-local"/><input name="summary" required placeholder="Resultado / próxima acción"/><button type="submit" class="primary-button">Registrar acción</button></form><p id="actionStatus" class="map-provider-note" role="status"></p><h4>Historial</h4><div class="crm-timeline">${acts.map(a=>`<div class="crm-activity"><strong>${crmEsc(a.type||'Actividad')}</strong><small>${crmDate(a.createdAt)}</small><div>${crmEsc(a.summary||'')}</div></div>`).join('')||'<div class="crm-empty">Sin actividades registradas.</div>'}</div>`;box.querySelector('#crmEditCurrent').onclick=()=>{m.classList.remove('open');openCrmModal(id)};box.querySelector('#crmWhatsappCurrent').onclick=()=>rpmOpenOfficialWhatsapp('Hola '+(c.name||'')+', doy seguimiento a tu interés en '+(c.propertyName||'nuestra oferta inmobiliaria')+'.');box.querySelector('#crmDeleteCurrent').onclick=()=>rpm222DeleteCrm(id);const activityForm=box.querySelector('#crmActivityForm');
+ activityForm.hidden=!rpmCanWriteRecords();
+ if(activityForm.hidden)activityForm.style.display='none';
+ activityForm.onsubmit=e=>saveCrmActivity(e,id,operationId);
+ box.querySelector('#crmBackOperation')?.addEventListener('click',()=>{rpmCloseDetail('crmDetailModal');openOperationDetail(operationId);});m.classList.add('open');m.setAttribute('aria-hidden','false')}
 async function rpm222DeleteCrm(id){
   const c=crmContacts.find(x=>x.id===id);
   if(!c)return;
@@ -1114,9 +1203,48 @@ async function rpm222DeleteCrm(id){
     showToast('Prospecto retirado. El historial se conservó.');
   }catch(error){console.error('CRM soft delete',error);showToast('No se pudo retirar el prospecto. Revisa los permisos de Firestore.');}
 }
-async function saveCrmActivity(e){e.preventDefault();const d=Object.fromEntries(new FormData(e.currentTarget).entries());try{const c=crmContacts.find(x=>x.id===activeCrmId),own=rpm122OwnershipFor(c?.ownerUid||rpm122Me?.uid);await rpmDb.collection('crmActivities').add({contactId:activeCrmId,type:d.type,summary:d.summary.trim(),scheduledAt:d.when||'',...own,actorUid:rpm122Me?.uid||'',createdAt:firebase.firestore.FieldValue.serverTimestamp()});await rpmDb.collection('crmContacts').doc(activeCrmId).update({lastActivityAt:firebase.firestore.FieldValue.serverTimestamp(),updatedAt:firebase.firestore.FieldValue.serverTimestamp()});await loadCrm();openCrmDetail(activeCrmId);showToast('Actividad registrada.')}catch(err){console.error(err);showToast('No se pudo registrar la actividad.')}}
+function rpmCanWriteRecords(){
+ const r=rpm122Role(window.rpmCurrentProfile?.role);
+ return !document.body.classList.contains('rpm-locked') && ['superadmin','administrador','direccion','broker','consultor','vendedor','cobranza'].includes(r);
+}
+function rpmCloseDetail(id){
+ const el=document.getElementById(id);
+ if(el?.contains(document.activeElement))document.activeElement.blur();
+ el?.classList.remove('open');el?.setAttribute('aria-hidden','true');
+}
+function rpmWriteError(error,message){
+ const code=String(error?.code||'').split('/').pop();
+ if(code==='permission-denied')return message+' Firebase rechazó el permiso para esta cuenta.';
+ if(code==='unauthenticated')return message+' Vuelve a iniciar sesión.';
+ if(['unavailable','deadline-exceeded'].includes(code))return message+' No se pudo confirmar la conexión con Firebase.';
+ return message+' No se confirmó el guardado. Revisa la conexión e inténtalo de nuevo.';
+}
+async function saveCrmActivity(e,id,operationId=''){
+ e.preventDefault();
+ const form=e.currentTarget, btn=form.querySelector('[type=submit]'), status=document.getElementById('actionStatus');
+ const c=crmContacts.find(x=>x.id===id);
+ if(!rpmCanWriteRecords()||!window.rpmDb||!c||btn.disabled)return;
+ const d=Object.fromEntries(new FormData(form));
+ if(!d.summary.trim()){status.textContent='Escribe el resultado o la próxima acción.';return;}
+ btn.disabled=true;status.textContent='Registrando acción…';
+ const own=rpm122OwnershipFor(c.ownerUid||rpm122Me?.uid);
+ if(c.ownerUid){own.ownerUid=c.ownerUid;own.ownerName=c.ownerName||c.owner||own.ownerName;own.owner=own.ownerName;}
+ if(Array.isArray(c.teamPath))own.teamPath=c.teamPath;
+ if(c.brokerUid)own.brokerUid=c.brokerUid;
+ const timestamp=firebase.firestore.FieldValue.serverTimestamp();
+ const record={contactId:id,type:d.type,summary:d.summary.trim(),scheduledAt:d.when||'',...own,actorUid:window.rpmCurrentProfile?.uid||rpm122Me?.uid||'',createdAt:timestamp};
+ if(operationId)record.operationId=operationId;
+ try{
+   const batch=rpmDb.batch();
+   batch.set(rpmDb.collection('crmActivities').doc(),record);
+   batch.update(rpmDb.collection('crmContacts').doc(id),{lastActivityAt:timestamp,updatedAt:timestamp});
+   await batch.commit();
+ }catch(error){console.error('Registro de acción',error);status.textContent=rpmWriteError(error,'No se pudo registrar la acción.');btn.disabled=false;return;}
+ await loadCrm();
+ if(document.getElementById('crmDetailModal')?.classList.contains('open')&&id===activeCrmId)openCrmDetail(id,operationId);
+ showToast('Acción registrada.');
+}
 document.getElementById('newCrmContact')?.addEventListener('click',()=>openCrmModal());document.getElementById('crmContactForm')?.addEventListener('submit',saveCrmContact);document.querySelectorAll('[data-close-crm-modal]').forEach(b=>b.onclick=closeCrmModal);document.querySelectorAll('[data-close-crm-detail]').forEach(b=>b.onclick=()=>document.getElementById('crmDetailModal')?.classList.remove('open'));['crmSearch','crmOwnerFilter','crmTypeFilter','crmAssigneeSelect'].forEach(id=>document.getElementById(id)?.addEventListener(id==='crmSearch'?'input':'change',renderCrm));document.querySelector('[data-panel="crmPanel"]')?.addEventListener('click',loadCrm);
-if(document.body.classList.contains("confi-mode")) setTimeout(loadCrm,1400);
 
 // V8.0 - Operaciones, ventas, rentas y expedientes
 let rpmOperations=[], editingOperationId=null, activeOperationId=null;
@@ -1124,17 +1252,40 @@ const OP_DOCS=['Identificación del cliente','Comprobante de domicilio','Documen
 function opEsc(v){return escapeHtml(String(v??''))}
 function opMoney(v){return v||'Por definir'}
 function opDate(v){if(!v)return 'Sin fecha';try{const d=v.toDate?v.toDate():new Date(v);return d.toLocaleDateString('es-MX',{dateStyle:'medium'})}catch{return String(v)}}
-async function loadOperations(){const box=document.getElementById('operationsList');if(!box)return;if(!window.rpmDb){renderOperations();return}try{const s=await rpmDb.collection('operations').orderBy('updatedAt','desc').limit(250).get();rpmOperations=s.docs.map(d=>({id:d.id,...d.data()}));renderOperations()}catch(e){console.error('Operations load',e);box.innerHTML='<div class="empty-state glass-panel"><h3>No se pudieron cargar las operaciones</h3><p>Publica las reglas V8 de Firestore y vuelve a intentar.</p></div>'}}
+async function loadOperations(){const box=document.getElementById('operationsList');if(!box)return;if(!window.rpmDb){renderOperations();return}try{const s=await rpmScopedQuery('operations').limit(250).get();rpmOperations=rpmSortRecent(s.docs.map(d=>({...d.data(),id:d.id})),'updatedAt');renderOperations()}catch(e){console.error('Operations load',e);box.innerHTML='<div class="empty-state glass-panel"><h3>No se pudieron cargar las operaciones</h3><p>Comprueba el proyecto, el perfil y las reglas V12.2.8 en el entorno de pruebas.</p></div>'}}
 function filteredOperations(){const q=(document.getElementById('operationSearch')?.value||'').toLowerCase().trim(),t=document.getElementById('operationTypeFilter')?.value||'all',st=document.getElementById('operationStatusFilter')?.value||'all';return rpmOperations.filter(o=>o.active!==false&&(!q||[o.contactName,o.propertyName,o.owner,o.type].some(x=>String(x||'').toLowerCase().includes(q)))&&(t==='all'||o.type===t)&&(st==='all'||o.status===st))}
 function renderOperations(){const opBadge=document.getElementById('operationSidebarCount');if(opBadge)opBadge.textContent=String(rpmOperations.filter(o=>o.active!==false&&!['Cerrada','Cancelada'].includes(o.status)).length);const box=document.getElementById('operationsList');if(!box)return;const rows=filteredOperations(),sum=document.getElementById('operationSummary');if(sum)sum.innerHTML=`<div><strong>${rows.length}</strong><span>Operaciones activas</span></div><div><strong>${rows.filter(x=>x.type==='Apartado').length}</strong><span>Apartados</span></div><div><strong>${rows.filter(x=>x.type==='Venta').length}</strong><span>Ventas</span></div><div><strong>${rows.filter(x=>x.type==='Renta').length}</strong><span>Rentas</span></div>`;box.innerHTML=rows.map(o=>`<article class="operation-card"><div><span class="eyebrow">${opEsc(o.type||'Operación')}</span><strong>${opEsc(o.contactName||'Cliente')}</strong><small>${opEsc(o.propertyName||'Sin inmueble')}</small></div><div><strong>${opEsc(o.owner||'Sin responsable')}</strong><small>Responsable</small></div><div><strong>${opEsc(opMoney(o.amount))}</strong><small>Importe</small></div><div><strong>${opEsc(opDate(o.operationDate))}</strong><small>Fecha</small></div><div><span class="tag blue op-status">${opEsc(o.status||'Preparación')}</span><small>${Object.values((o.checklist && typeof o.checklist === "object") ? o.checklist : {}).filter(Boolean).length}/${OP_DOCS.length} documentos</small></div><button class="secondary-button" data-operation-id="${opEsc(o.id)}">Ver expediente</button></article>`).join('')||'<div class="empty-state glass-panel"><span class="empty-icon">▤</span><h3>Sin operaciones registradas</h3><p>Crea un apartado, venta o renta y vincúlalo con un contacto del CRM.</p></div>';box.querySelectorAll('[data-operation-id]').forEach(b=>b.onclick=()=>openOperationDetail(b.dataset.operationId))}
 function fillOperationProperties(selected=''){const el=document.getElementById('operationPropertyId');if(!el)return;el.innerHTML='<option value="">Seleccionar inmueble</option>'+properties.filter(p=>p.active!==false).map(p=>`<option value="${opEsc(p.id)}">${opEsc(p.name)} · ${opEsc(p.status||'Disponible')}</option>`).join('');el.value=selected||'';}
 function fillOperationContacts(selected=''){const el=document.getElementById('operationContactId');if(!el)return;el.innerHTML='<option value="">Seleccionar contacto CRM</option>'+crmContacts.filter(c=>c.active!==false&&!c.deleted&&!c.archived).map(c=>`<option value="${opEsc(c.id)}">${opEsc(c.name)}${c.propertyName?' · '+opEsc(c.propertyName):''}</option>`).join('');el.value=selected||''}
-function openOperationModal(id=''){const m=document.getElementById('operationModal'),f=document.getElementById('operationForm');if(!m||!f)return;editingOperationId=id||null;f.reset();const o=id?rpmOperations.find(x=>x.id===id):null;fillOperationContacts(o?.contactId||'');fillOperationProperties(o?.propertyId||'');['type','status','owner','operationDate','amount','commission','conditions'].forEach(k=>{if(f.elements[k]&&o?.[k]!=null)f.elements[k].value=o[k]});document.getElementById('operationModalTitle').textContent=id?'Editar operación':'Nueva operación';m.classList.add('open');m.setAttribute('aria-hidden','false')}
+function openOperationModal(id=''){const m=document.getElementById('operationModal'),f=document.getElementById('operationForm');if(!m||!f)return;editingOperationId=id||null;f.reset();const o=id?rpmOperations.find(x=>x.id===id):null;fillOperationContacts(o?.contactId||'');f.elements.contactId.disabled=!!id;fillOperationProperties(o?.propertyId||'');['type','status','owner','operationDate','amount','commission','conditions'].forEach(k=>{if(f.elements[k]&&o?.[k]!=null)f.elements[k].value=o[k]});document.getElementById('operationModalTitle').textContent=id?'Editar operación':'Nueva operación';m.classList.add('open');m.setAttribute('aria-hidden','false')}
 function closeOperationModal(){const m=document.getElementById('operationModal');m?.classList.remove('open');m?.setAttribute('aria-hidden','true')}
-async function saveOperation(e){e.preventDefault();if(!window.rpmDb){showToast('Firebase no está disponible.');return}const d=Object.fromEntries(new FormData(e.currentTarget).entries()),c=crmContacts.find(x=>x.id===d.contactId),old=editingOperationId?rpmOperations.find(x=>x.id===editingOperationId):null,prop=properties.find(x=>x.id===d.propertyId),rec={type:d.type,status:d.status,contactId:d.contactId,contactName:c?.name||'Cliente',propertyId:d.propertyId||old?.propertyId||'',propertyName:prop?.name||old?.propertyName||'',owner:d.owner.trim(),operationDate:d.operationDate||'',amount:d.amount.trim(),commission:d.commission.trim(),conditions:d.conditions.trim(),active:true,checklist:old?.checklist||{},updatedAt:firebase.firestore.FieldValue.serverTimestamp()};try{let ref;if(editingOperationId){ref=rpmDb.collection('operations').doc(editingOperationId);await ref.update(rec)}else{rec.createdAt=firebase.firestore.FieldValue.serverTimestamp();rec.history=[{action:'Operación creada',at:new Date().toISOString()}];ref=await rpmDb.collection('operations').add(rec)}if(c&&d.status==='Cerrada')await rpmDb.collection('crmContacts').doc(c.id).update({stage:'Cerrado',contactType:'Cliente efectivo',updatedAt:firebase.firestore.FieldValue.serverTimestamp()});closeOperationModal();await loadOperations();try{await rpm68SyncOperationProperty(rec.propertyId||rec.propertyName);}catch(syncErr){console.warn('Disponibilidad no sincronizada',syncErr);}showToast(editingOperationId?'Operación actualizada.':'Operación creada.')}catch(err){console.error(err);showToast('No se pudo guardar. Revisa las reglas V8 de Firebase.')}}
-function openOperationDetail(id){const o=rpmOperations.find(x=>x.id===id),m=document.getElementById('operationDetailModal'),box=document.getElementById('operationDetailContent');if(!o||!m||!box)return;activeOperationId=id;const hist=Array.isArray(o.history)?o.history:[];box.innerHTML=`<span class="eyebrow">EXPEDIENTE · ${opEsc(o.type)}</span><h3>${opEsc(o.contactName)} · ${opEsc(o.propertyName)}</h3><div class="operation-detail-grid"><div><small>Estado</small><strong>${opEsc(o.status)}</strong></div><div><small>Responsable</small><strong>${opEsc(o.owner||'Sin asignar')}</strong></div><div><small>Fecha</small><strong>${opEsc(opDate(o.operationDate))}</strong></div><div><small>Importe</small><strong>${opEsc(opMoney(o.amount))}</strong></div><div><small>Comisión</small><strong>${opEsc(opMoney(o.commission))}</strong></div><div><small>Condiciones</small><strong>${opEsc(o.conditions||'Sin condiciones')}</strong></div></div><div class="crm-card-actions"><button class="primary-button" id="editOperationCurrent">Editar operación</button></div><div class="crm-card-actions"><button class="secondary-button" id="rpm68OpPdf">PDF de expediente</button><button class="secondary-button" id="rpm68OpWa">Solicitar documentación por WhatsApp</button></div><h4>Checklist documental</h4><div class="operation-checklist">${OP_DOCS.map((d,i)=>`<div class="operation-check"><label><input type="checkbox" data-op-doc="${i}" ${o.checklist?.[i]?'checked':''}/> ${opEsc(d)}</label><span>${o.checklist?.[i]?'Completo':'Pendiente'}</span></div>`).join('')}</div><h4>Historial de cambios</h4><div class="operation-history">${hist.slice().reverse().map(h=>`<div><strong>${opEsc(h.action)}</strong><small>${opEsc(opDate(h.at))}</small></div>`).join('')||'<div>Sin cambios adicionales.</div>'}</div>`;box.querySelector('#rpm68OpPdf').onclick=()=>rpm68OperationPdf(o);box.querySelector('#rpm68OpWa').onclick=()=>rpm68OperationWa(o);box.querySelector('#editOperationCurrent').onclick=()=>{m.classList.remove('open');openOperationModal(id)};box.querySelectorAll('[data-op-doc]').forEach(ch=>ch.onchange=()=>toggleOperationDoc(id,ch.dataset.opDoc,ch.checked));m.classList.add('open');m.setAttribute('aria-hidden','false')}
-async function toggleOperationDoc(id,key,val){const o=rpmOperations.find(x=>x.id===id);if(!o)return;const checklist={...(o.checklist||{}),[key]:val},history=[...(o.history||[]),{action:`Documento ${OP_DOCS[Number(key)]}: ${val?'completo':'pendiente'}`,at:new Date().toISOString()}];try{await rpmDb.collection('operations').doc(id).update({checklist,history,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});await loadOperations();openOperationDetail(id)}catch(e){console.error(e);showToast('No se pudo actualizar el expediente.')}}
-document.getElementById('newOperation')?.addEventListener('click',async()=>{if(!crmContacts.length)await loadCrm();openOperationModal()});document.getElementById('operationForm')?.addEventListener('submit',saveOperation);document.querySelectorAll('[data-close-operation]').forEach(b=>b.onclick=closeOperationModal);document.querySelectorAll('[data-close-operation-detail]').forEach(b=>b.onclick=()=>document.getElementById('operationDetailModal')?.classList.remove('open'));['operationSearch','operationTypeFilter','operationStatusFilter'].forEach(id=>document.getElementById(id)?.addEventListener(id==='operationSearch'?'input':'change',renderOperations));document.querySelector('[data-panel="documentsPanel"]')?.addEventListener('click',loadOperations);if(document.body.classList.contains("confi-mode")) setTimeout(loadOperations,1600);
+async function saveOperation(e){
+ e.preventDefault();
+ const f=e.currentTarget,button=f.querySelector('[type=submit]'),id=editingOperationId;
+ if(!window.rpmDb||!rpmCanWriteRecords()||button.disabled)return;
+ const d=Object.fromEntries(new FormData(f).entries()),old=id?rpmOperations.find(x=>x.id===id):null;
+ const c=crmContacts.find(x=>x.id===(old?.contactId||d.contactId)),prop=properties.find(x=>x.id===d.propertyId);
+ if(!id&&!c?.ownerUid){showToast('Selecciona un contacto con responsable.');return;}
+ if(id&&!old)return;
+ const ts=firebase.firestore.FieldValue.serverTimestamp();
+ const rec={type:d.type,status:d.status,propertyId:d.propertyId||old?.propertyId||'',propertyName:prop?.name||old?.propertyName||'',
+   operationDate:d.operationDate||'',amount:d.amount.trim(),commission:d.commission.trim(),conditions:d.conditions.trim(),active:true,updatedAt:ts};
+ if(!id)Object.assign(rec,{...rpmCopyOwnership(c),owner:c.ownerName||c.owner||'',contactId:c.id,contactName:c.name,checklist:{},createdAt:ts,history:[{action:'Operación creada',at:new Date().toISOString()}]});
+ button.disabled=true;
+ try{
+   const ref=rpmDb.collection('operations').doc(id||undefined),batch=rpmDb.batch();
+   if(id)batch.update(ref,rec);else batch.set(ref,rec);
+   if(c&&d.status==='Cerrada')batch.update(rpmDb.collection('crmContacts').doc(c.id),{stage:'Cerrado',contactType:'Cliente efectivo',updatedAt:ts});
+   await batch.commit();
+   closeOperationModal();await loadOperations();
+   try{if(rpm122IsAdmin())await rpm68SyncOperationProperty(rec.propertyId||rec.propertyName);}catch(error){console.warn('Disponibilidad no sincronizada',error);}
+   showToast(id?'Operación actualizada.':'Operación creada.');
+ }catch(error){console.error('Guardar operación',error);showToast(rpmWriteError(error,'No se pudo guardar la operación.'));}
+ finally{button.disabled=false;}
+}
+function openOperationDetail(id){const o=rpmOperations.find(x=>x.id===id),m=document.getElementById('operationDetailModal'),box=document.getElementById('operationDetailContent');if(!o||!m||!box)return;activeOperationId=id;const hist=Array.isArray(o.history)?o.history:[];box.innerHTML=`<span class="eyebrow">EXPEDIENTE · ${opEsc(o.type)}</span><h3>${opEsc(o.contactName)} · ${opEsc(o.propertyName)}</h3><div class="operation-detail-grid"><div><small>Estado</small><strong>${opEsc(o.status)}</strong></div><div><small>Responsable</small><strong>${opEsc(o.owner||'Sin asignar')}</strong></div><div><small>Fecha</small><strong>${opEsc(opDate(o.operationDate))}</strong></div><div><small>Importe</small><strong>${opEsc(opMoney(o.amount))}</strong></div><div><small>Comisión</small><strong>${opEsc(opMoney(o.commission))}</strong></div><div><small>Condiciones</small><strong>${opEsc(o.conditions||'Sin condiciones')}</strong></div></div><div class="crm-card-actions"><button class="primary-button" id="editOperationCurrent">Editar operación</button>${rpmCanWriteRecords()?'<button type="button" class="secondary-button" id="operationRegisterAction">Registrar acción</button><button type="button" class="secondary-button" id="operationRegisterPayment">Registrar abono</button>':''}</div><div id="operationLinkedAccounts" role="region" aria-label="Cuentas de la operación"></div><p class="map-provider-note" id="operationActionStatus" role="status"></p><div class="crm-card-actions"><button class="secondary-button" id="rpm68OpPdf">PDF de expediente</button><button class="secondary-button" id="rpm68OpWa">Solicitar documentación por WhatsApp</button></div><h4>Checklist documental</h4><div class="operation-checklist">${OP_DOCS.map((d,i)=>`<div class="operation-check"><label><input type="checkbox" data-op-doc="${i}" ${o.checklist?.[i]?'checked':''}/> ${opEsc(d)}</label><span>${o.checklist?.[i]?'Completo':'Pendiente'}</span></div>`).join('')}</div><h4>Historial de cambios</h4><div class="operation-history">${hist.slice().reverse().map(h=>`<div><strong>${opEsc(h.action)}</strong><small>${opEsc(opDate(h.at))}</small></div>`).join('')||'<div>Sin cambios adicionales.</div>'}</div>`;box.querySelector('#operationRegisterAction')?.addEventListener('click',e=>void operationRegisterAction(o,e.currentTarget));box.querySelector('#operationRegisterPayment')?.addEventListener('click',e=>void operationRegisterPayment(o,e.currentTarget));box.querySelector('#rpm68OpPdf').onclick=()=>rpm68OperationPdf(o);box.querySelector('#rpm68OpWa').onclick=()=>rpm68OperationWa(o);box.querySelector('#editOperationCurrent').onclick=()=>{m.classList.remove('open');openOperationModal(id)};box.querySelectorAll('[data-op-doc]').forEach(ch=>{ch.disabled=!rpmCanWriteRecords();ch.onchange=()=>toggleOperationDoc(id,ch.dataset.opDoc,ch.checked)});m.classList.add('open');m.setAttribute('aria-hidden','false')}
+async function toggleOperationDoc(id,key,val){const o=rpmOperations.find(x=>x.id===id);if(!o||!rpmCanWriteRecords())return;const checklist={...(o.checklist||{}),[key]:val},history=[...(Array.isArray(o.history)?o.history:[]),{action:`Documento ${OP_DOCS[Number(key)]}: ${val?'completo':'pendiente'}`,at:new Date().toISOString()}];try{await rpmDb.collection('operations').doc(id).update({checklist,history,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});await loadOperations();if(activeOperationId===id&&document.getElementById('operationDetailModal')?.classList.contains('open'))openOperationDetail(id)}catch(e){console.error(e);if(activeOperationId===id&&document.getElementById('operationDetailModal')?.classList.contains('open'))openOperationDetail(id);showToast(rpmWriteError(e,'No se pudo actualizar el expediente.'));}}
+document.getElementById('newOperation')?.addEventListener('click',async()=>{if(!crmContacts.length)await loadCrm();openOperationModal()});document.getElementById('operationForm')?.addEventListener('submit',saveOperation);document.querySelectorAll('[data-close-operation]').forEach(b=>b.onclick=closeOperationModal);document.querySelectorAll('[data-close-operation-detail]').forEach(b=>b.onclick=()=>document.getElementById('operationDetailModal')?.classList.remove('open'));['operationSearch','operationTypeFilter','operationStatusFilter'].forEach(id=>document.getElementById(id)?.addEventListener(id==='operationSearch'?'input':'change',renderOperations));document.querySelector('[data-panel="documentsPanel"]')?.addEventListener('click',loadOperations);
 
 // V9.0 - Cobranza, abonos, deudas y saldos
 let rpmCollections=[], rpmCollectionPayments=[], editingCollectionId=null, activeCollectionId=null;
@@ -1144,17 +1295,117 @@ function colDate(v){if(!v)return 'Sin fecha';try{const d=v.toDate?v.toDate():new
 function colEffectiveStatus(a){if(a.status==='Bloqueado')return 'Bloqueado';const bal=colBalance(a);if(bal<=0)return 'Pagado';if(a.dueDate&&new Date(a.dueDate+'T23:59:59')<new Date())return 'Vencido';if(colPaid(a)>0)return 'Parcial';return a.status||'Pendiente'}
 function colPaid(a){return rpmCollectionPayments.filter(p=>p.accountId===a.id).reduce((s,p)=>s+colNum(p.amount),0)}
 function colBalance(a){return Math.max(0,colNum(a.totalAmount)+colNum(a.lateFee)-colPaid(a))}
-async function loadCollections(){const box=document.getElementById('collectionsList');if(!box)return;if(!window.rpmDb){renderCollections();return}try{const [a,p]=await Promise.all([rpmDb.collection('collections').orderBy('updatedAt','desc').limit(300).get(),rpmDb.collection('collectionPayments').orderBy('createdAt','desc').limit(800).get()]);rpmCollections=a.docs.map(d=>({id:d.id,...d.data()}));rpmCollectionPayments=p.docs.map(d=>({id:d.id,...d.data()}));renderCollections()}catch(e){console.error('Collections load',e);box.innerHTML='<div class="empty-state glass-panel"><h3>No se pudo cargar la cobranza</h3><p>Publica las reglas V9 de Firestore y vuelve a intentar.</p></div>'}}
+async function loadCollections(){const box=document.getElementById('collectionsList');if(!box)return;if(!window.rpmDb){renderCollections();return}try{const [a,p]=await Promise.all([rpmScopedQuery('collections').limit(300).get(),rpmScopedQuery('collectionPayments').limit(800).get()]);rpmCollections=rpmSortRecent(a.docs.map(d=>({...d.data(),id:d.id})),'updatedAt');rpmCollectionPayments=rpmSortRecent(p.docs.map(d=>({...d.data(),id:d.id})),'createdAt');renderCollections()}catch(e){console.error('Collections load',e);box.innerHTML='<div class="empty-state glass-panel"><h3>No se pudo cargar la cobranza</h3><p>Comprueba el proyecto, el perfil y las reglas V12.2.8 en el entorno de pruebas.</p></div>'}}
 function filteredCollections(){const q=(document.getElementById('collectionSearch')?.value||'').toLowerCase().trim(),st=document.getElementById('collectionStatusFilter')?.value||'all',due=document.getElementById('collectionDueFilter')?.value||'all',now=new Date();return rpmCollections.filter(a=>{if(a.active===false)return false;const eff=colEffectiveStatus(a);if(q&&![a.contactName,a.propertyName,a.operationType,a.owner].some(x=>String(x||'').toLowerCase().includes(q)))return false;if(st!=='all'&&eff!==st)return false;if(due!=='all'){if(!a.dueDate)return false;const d=new Date(a.dueDate+'T23:59:59'),days=(d-now)/86400000;if(due==='overdue'&&days>=0)return false;if(due!=='overdue'&&(days<0||days>Number(due)))return false}return true})}
-function renderCollections(){const badge=document.getElementById('collectionSidebarCount');if(badge)badge.textContent=String(rpmCollections.filter(a=>a.active!==false&&colEffectiveStatus(a)!=='Pagado').length);const rows=filteredCollections(),box=document.getElementById('collectionsList'),sum=document.getElementById('collectionSummary');if(!box)return;const active=rpmCollections.filter(a=>a.active!==false),total=active.reduce((s,a)=>s+colBalance(a),0),over=active.filter(a=>colEffectiveStatus(a)==='Vencido').reduce((s,a)=>s+colBalance(a),0),paid=rpmCollectionPayments.reduce((s,p)=>s+colNum(p.amount),0);if(sum)sum.innerHTML=`<div><strong>${colMoney(total)}</strong><span>Cartera pendiente</span></div><div><strong>${colMoney(over)}</strong><span>Cartera vencida</span></div><div><strong>${colMoney(paid)}</strong><span>Abonos registrados</span></div><div><strong>${active.filter(a=>colEffectiveStatus(a)!=='Pagado').length}</strong><span>Cuentas activas</span></div>`;box.innerHTML=rows.map(a=>{const st=colEffectiveStatus(a);return `<article class="collection-card"><div><span class="eyebrow">${opEsc(a.operationType||'OPERACIÓN')}</span><strong>${opEsc(a.contactName||'Cliente')}</strong><small>${opEsc(a.propertyName||'Sin inmueble')}</small></div><div><strong>${colMoney(a.totalAmount)}</strong><small>Importe</small></div><div><strong>${colMoney(colPaid(a))}</strong><small>Abonado</small></div><div><strong>${colMoney(colBalance(a))}</strong><small>Saldo</small></div><div><span class="tag blue collection-status ${st==='Vencido'?'overdue':st==='Pagado'?'paid':''}">${opEsc(st)}</span><small>Vence ${opEsc(colDate(a.dueDate))}</small></div><div class="collection-actions"><button class="secondary-button" data-col-detail="${opEsc(a.id)}">Estado de cuenta</button>${st!=='Pagado'?`<button class="primary-button" data-col-pay="${opEsc(a.id)}">＋ Abono</button>`:''}</div></article>`}).join('')||'<div class="empty-state glass-panel"><span class="empty-icon">$</span><h3>Sin cuentas por cobrar</h3><p>Crea una cuenta y vincúlala con una operación registrada en V8.</p></div>';box.querySelectorAll('[data-col-detail]').forEach(b=>b.onclick=()=>openCollectionDetail(b.dataset.colDetail));box.querySelectorAll('[data-col-pay]').forEach(b=>b.onclick=()=>openCollectionPayment(b.dataset.colPay))}
+function renderCollections(){const badge=document.getElementById('collectionSidebarCount');if(badge)badge.textContent=String(rpmCollections.filter(a=>a.active!==false&&colEffectiveStatus(a)!=='Pagado').length);const rows=filteredCollections(),box=document.getElementById('collectionsList'),sum=document.getElementById('collectionSummary');if(!box)return;const active=rpmCollections.filter(a=>a.active!==false),total=active.reduce((s,a)=>s+colBalance(a),0),over=active.filter(a=>colEffectiveStatus(a)==='Vencido').reduce((s,a)=>s+colBalance(a),0),paid=rpmCollectionPayments.reduce((s,p)=>s+colNum(p.amount),0);if(sum)sum.innerHTML=`<div><strong>${colMoney(total)}</strong><span>Cartera pendiente</span></div><div><strong>${colMoney(over)}</strong><span>Cartera vencida</span></div><div><strong>${colMoney(paid)}</strong><span>Abonos registrados</span></div><div><strong>${active.filter(a=>colEffectiveStatus(a)!=='Pagado').length}</strong><span>Cuentas activas</span></div>`;box.innerHTML=rows.map(a=>{const st=colEffectiveStatus(a);return `<article class="collection-card"><div><span class="eyebrow">${opEsc(a.operationType||'OPERACIÓN')}</span><strong>${opEsc(a.contactName||'Cliente')}</strong><small>${opEsc(a.propertyName||'Sin inmueble')}</small></div><div><strong>${colMoney(a.totalAmount)}</strong><small>Importe</small></div><div><strong>${colMoney(colPaid(a))}</strong><small>Abonado</small></div><div><strong>${colMoney(colBalance(a))}</strong><small>Saldo</small></div><div><span class="tag blue collection-status ${st==='Vencido'?'overdue':st==='Pagado'?'paid':''}">${opEsc(st)}</span><small>Vence ${opEsc(colDate(a.dueDate))}</small></div><div class="collection-actions"><button class="secondary-button" data-col-detail="${opEsc(a.id)}">Estado de cuenta</button>${rpmCanWriteRecords()&&!['Pagado','Bloqueado'].includes(st)?`<button class="primary-button" data-col-pay="${opEsc(a.id)}">＋ Abono</button>`:''}</div></article>`}).join('')||'<div class="empty-state glass-panel"><span class="empty-icon">$</span><h3>Sin cuentas por cobrar</h3><p>Crea una cuenta y vincúlala con una operación registrada en V8.</p></div>';box.querySelectorAll('[data-col-detail]').forEach(b=>b.onclick=()=>openCollectionDetail(b.dataset.colDetail));box.querySelectorAll('[data-col-pay]').forEach(b=>b.onclick=()=>openCollectionPayment(b.dataset.colPay))}
 function fillCollectionOperations(selected=''){const el=document.getElementById('collectionOperationId');if(!el)return;el.innerHTML='<option value="">Seleccionar operación</option>'+rpmOperations.filter(o=>o.active!==false&&o.status!=='Cancelada').map(o=>`<option value="${opEsc(o.id)}">${opEsc(o.contactName)} · ${opEsc(o.propertyName)} · ${opEsc(o.type)}</option>`).join('');el.value=selected||''}
-async function openCollectionAccount(id=''){if(!rpmOperations.length)await loadOperations();const m=document.getElementById('collectionAccountModal'),f=document.getElementById('collectionAccountForm');if(!m||!f)return;editingCollectionId=id||null;f.reset();const a=id?rpmCollections.find(x=>x.id===id):null;fillCollectionOperations(a?.operationId||'');['status','totalAmount','dueDate','installments','lateFee','notes'].forEach(k=>{if(f.elements[k]&&a?.[k]!=null)f.elements[k].value=a[k]});document.getElementById('collectionAccountModalTitle').textContent=id?'Editar cuenta por cobrar':'Nueva cuenta por cobrar';m.classList.add('open');m.setAttribute('aria-hidden','false')}
+async function openCollectionAccount(id=''){if(!rpmOperations.length)await loadOperations();const m=document.getElementById('collectionAccountModal'),f=document.getElementById('collectionAccountForm');if(!m||!f)return;editingCollectionId=id||null;f.reset();const a=id?rpmCollections.find(x=>x.id===id):null;fillCollectionOperations(a?.operationId||'');f.elements.operationId.disabled=!!id;['status','totalAmount','dueDate','installments','lateFee','notes'].forEach(k=>{if(f.elements[k]&&a?.[k]!=null)f.elements[k].value=a[k]});document.getElementById('collectionAccountModalTitle').textContent=id?'Editar cuenta por cobrar':'Nueva cuenta por cobrar';m.classList.add('open');m.setAttribute('aria-hidden','false')}
 function closeCollectionAccount(){document.getElementById('collectionAccountModal')?.classList.remove('open')}
-async function saveCollectionAccount(e){e.preventDefault();if(!window.rpmDb){showToast('Firebase no está disponible.');return}const d=Object.fromEntries(new FormData(e.currentTarget).entries()),o=rpmOperations.find(x=>x.id===d.operationId);if(!o){showToast('Selecciona una operación válida.');return}const rec={operationId:o.id,operationType:o.type||'',contactId:o.contactId||'',contactName:o.contactName||'Cliente',propertyName:o.propertyName||'',owner:o.owner||'',status:d.status,totalAmount:colNum(d.totalAmount),dueDate:d.dueDate,installments:Math.max(1,Number(d.installments)||1),lateFee:colNum(d.lateFee),notes:d.notes.trim(),active:true,updatedAt:firebase.firestore.FieldValue.serverTimestamp()};try{if(editingCollectionId)await rpmDb.collection('collections').doc(editingCollectionId).update(rec);else{rec.createdAt=firebase.firestore.FieldValue.serverTimestamp();await rpmDb.collection('collections').add(rec)}closeCollectionAccount();await loadCollections();showToast(editingCollectionId?'Cuenta actualizada.':'Cuenta por cobrar creada.')}catch(err){console.error(err);showToast('No se pudo guardar. Revisa las reglas V9 de Firebase.')}}
-function openCollectionPayment(id){const a=rpmCollections.find(x=>x.id===id),m=document.getElementById('collectionPaymentModal'),f=document.getElementById('collectionPaymentForm');if(!a||!m||!f)return;f.reset();f.elements.accountId.value=id;f.elements.paymentDate.value=new Date().toISOString().slice(0,10);f.elements.amount.max=colBalance(a);m.classList.add('open');m.setAttribute('aria-hidden','false')}
-async function saveCollectionPayment(e){e.preventDefault();if(!window.rpmDb)return;const d=Object.fromEntries(new FormData(e.currentTarget).entries()),a=rpmCollections.find(x=>x.id===d.accountId),amount=colNum(d.amount);if(!a||amount<=0){showToast('Captura un abono válido.');return}if(amount>colBalance(a)+.01){showToast('El abono no puede superar el saldo pendiente.');return}try{const paymentRef=await rpmDb.collection('collectionPayments').add({accountId:a.id,operationId:a.operationId,contactName:a.contactName,propertyName:a.propertyName,amount,paymentDate:d.paymentDate,method:d.method,reference:d.reference.trim(),notes:d.notes.trim(),createdAt:firebase.firestore.FieldValue.serverTimestamp()});const remaining=Math.max(0,colBalance(a)-amount);await rpmDb.collection('collections').doc(a.id).update({status:remaining<=0?'Pagado':'Parcial',updatedAt:firebase.firestore.FieldValue.serverTimestamp()});document.getElementById('collectionPaymentModal')?.classList.remove('open');await loadCollections();showToast('Abono registrado correctamente.');rpm68OpenReceipt(a,{id:paymentRef.id,amount,paymentDate:d.paymentDate,method:d.method,reference:d.reference.trim()},remaining);rpm68PaymentWhatsApp(a,amount,remaining);}catch(err){console.error(err);showToast('No se pudo registrar el abono. Revisa las reglas V9.')}}
-function openCollectionDetail(id){const a=rpmCollections.find(x=>x.id===id),m=document.getElementById('collectionDetailModal'),box=document.getElementById('collectionDetailContent');if(!a||!m||!box)return;activeCollectionId=id;const pays=rpmCollectionPayments.filter(p=>p.accountId===id),st=colEffectiveStatus(a);box.innerHTML=`<span class="eyebrow">ESTADO DE CUENTA · V9.0</span><h3>${opEsc(a.contactName)} · ${opEsc(a.propertyName)}</h3><div class="collection-detail-grid"><div><small>Estado</small><strong>${opEsc(st)}</strong></div><div><small>Importe total</small><strong>${colMoney(a.totalAmount)}</strong></div><div><small>Recargos</small><strong>${colMoney(a.lateFee)}</strong></div><div><small>Abonado</small><strong>${colMoney(colPaid(a))}</strong></div><div><small>Saldo</small><strong>${colMoney(colBalance(a))}</strong></div><div><small>Vencimiento</small><strong>${opEsc(colDate(a.dueDate))}</strong></div></div><div class="crm-card-actions"><button class="secondary-button" id="editCollectionCurrent">Editar cuenta</button>${st!=='Pagado'?'<button class="primary-button" id="payCollectionCurrent">＋ Registrar abono</button>':''}</div><div class="crm-card-actions"><button class="secondary-button" id="rpm68Statement">PDF estado de cuenta</button></div><h4>Historial de abonos</h4><div class="payment-history">${pays.map(p=>`<div class="payment-row"><div><strong>${colMoney(p.amount)}</strong><small>${opEsc(p.method||'Pago')}</small></div><div><strong>${opEsc(colDate(p.paymentDate))}</strong><small>Fecha</small></div><div><strong>${opEsc(p.reference||'Sin referencia')}</strong><small>${opEsc(p.notes||'')}</small></div><button class="secondary-button" data-rpm68-receipt="${opEsc(p.id)}">PDF</button></div>`).join('')||'<div class="empty-state"><p>Sin abonos registrados.</p></div>'}</div>`;box.querySelector('#rpm68Statement').onclick=()=>rpm68StatementPdf(a,pays);box.querySelectorAll('[data-rpm68-receipt]').forEach(b=>b.onclick=()=>{const p=pays.find(x=>x.id===b.dataset.rpm68Receipt);if(p){const ordered=pays.slice().sort((x,y)=>String(x.paymentDate).localeCompare(String(y.paymentDate)));const prior=ordered.filter(x=>x.id!==p.id&&String(x.paymentDate)<=String(p.paymentDate)).reduce((n,x)=>n+colNum(x.amount),0);rpm68OpenReceipt(a,p,Math.max(0,colNum(a.totalAmount)+colNum(a.lateFee)-prior-colNum(p.amount)));}});box.querySelector('#editCollectionCurrent').onclick=()=>{m.classList.remove('open');openCollectionAccount(id)};box.querySelector('#payCollectionCurrent')?.addEventListener('click',()=>{m.classList.remove('open');openCollectionPayment(id)});m.classList.add('open');m.setAttribute('aria-hidden','false')}
-document.getElementById('newCollectionAccount')?.addEventListener('click',()=>openCollectionAccount());document.getElementById('collectionAccountForm')?.addEventListener('submit',saveCollectionAccount);document.getElementById('collectionPaymentForm')?.addEventListener('submit',saveCollectionPayment);document.querySelectorAll('[data-close-collection-account]').forEach(b=>b.onclick=closeCollectionAccount);document.querySelectorAll('[data-close-collection-payment]').forEach(b=>b.onclick=()=>document.getElementById('collectionPaymentModal')?.classList.remove('open'));document.querySelectorAll('[data-close-collection-detail]').forEach(b=>b.onclick=()=>document.getElementById('collectionDetailModal')?.classList.remove('open'));['collectionSearch','collectionStatusFilter','collectionDueFilter'].forEach(id=>document.getElementById(id)?.addEventListener(id==='collectionSearch'?'input':'change',renderCollections));document.querySelector('[data-panel="collectionsPanel"]')?.addEventListener('click',loadCollections);if(document.body.classList.contains("confi-mode")) setTimeout(loadCollections,1800);
+async function saveCollectionAccount(e){e.preventDefault();if(!window.rpmDb){showToast('Firebase no está disponible.');return}const d=Object.fromEntries(new FormData(e.currentTarget).entries()),old=rpmCollections.find(x=>x.id===editingCollectionId),o=rpmOperations.find(x=>x.id===(old?.operationId||d.operationId));if(!o){showToast('Selecciona una operación válida.');return}const rec={...rpmCopyOwnership(o),operationId:o.id,operationType:o.type||'',contactId:o.contactId||'',contactName:o.contactName||'Cliente',propertyName:o.propertyName||'',owner:o.owner||'',status:d.status,totalAmount:colNum(d.totalAmount),dueDate:d.dueDate,installments:Math.max(1,Number(d.installments)||1),lateFee:colNum(d.lateFee),notes:d.notes.trim(),active:true,updatedAt:firebase.firestore.FieldValue.serverTimestamp()};try{if(editingCollectionId)await rpmDb.collection('collections').doc(editingCollectionId).update(rec);else{rec.createdAt=firebase.firestore.FieldValue.serverTimestamp();await rpmDb.collection('collections').add(rec)}closeCollectionAccount();await loadCollections();showToast(editingCollectionId?'Cuenta actualizada.':'Cuenta por cobrar creada.')}catch(err){console.error(err);showToast('No se pudo guardar. Revisa las reglas V9 de Firebase.')}}
+async function operationRegisterAction(o,button){
+ const status=document.getElementById('operationActionStatus');
+ if(!rpmCanWriteRecords()||button.disabled)return;
+ if(!o.contactId){status.textContent='Vincula un contacto del CRM en Editar operación para registrar la acción.';return;}
+ button.disabled=true;
+ if(!crmContacts.some(c=>c.id===o.contactId))await loadCrm();
+ button.disabled=false;
+ if(!button.isConnected||!document.getElementById('operationDetailModal')?.classList.contains('open'))return;
+ if(!crmContacts.some(c=>c.id===o.contactId&&c.active!==false&&!c.deleted&&!c.archived)){status.textContent='El contacto vinculado no está disponible para este perfil.';return;}
+ rpmCloseDetail('operationDetailModal');
+ openCrmDetail(o.contactId,o.id);
+ document.querySelector('#crmActivityForm [name=summary]')?.focus();
+}
+async function operationRegisterPayment(o,button){
+ const status=document.getElementById('operationActionStatus'),list=document.getElementById('operationLinkedAccounts');
+ if(!rpmCanWriteRecords()||button.disabled)return;
+ button.disabled=true;status.textContent='Buscando cuentas vinculadas…';list.replaceChildren();
+ try{
+   const snap=await rpmScopedQuery('collections').where('operationId','==',o.id).get();
+   const rows=snap.docs.map(d=>({...d.data(),id:d.id})).filter(a=>a.active!==false&&a.status!=='Pagado'&&a.status!=='Bloqueado');
+   if(!button.isConnected||!document.getElementById('operationDetailModal')?.classList.contains('open'))return;
+   if(!rows.length){status.textContent='No hay una cuenta activa con saldo para esta operación. Revisa el módulo Cobranza.';return;}
+   rows.forEach(a=>{rpmCollections=rpmCollections.filter(x=>x.id!==a.id);rpmCollections.push(a);});
+   const start=async a=>{if(await openCollectionPayment(a.id,{operationId:o.id,source:button}))rpmCloseDetail('operationDetailModal');};
+   status.textContent='';
+   if(rows.length===1){await start(rows[0]);return;}
+   status.textContent='Elige la cuenta a la que corresponde el abono.';
+   rows.forEach(a=>{
+     const choice=document.createElement('button');choice.type='button';choice.className='secondary-button';
+     choice.textContent=`${a.propertyName||'Cuenta'} · Total ${colMoney(a.totalAmount)} · Vence ${colDate(a.dueDate)} · ${a.id}`;
+     choice.onclick=()=>void start(a);list.append(choice);
+   });
+ }catch(error){console.error('Cuentas de expediente',error);status.textContent=rpmWriteError(error,'No se pudieron consultar las cuentas.');}
+ finally{button.disabled=false;}
+}
+let paymentOpening=false;
+let paymentOrigin=null;
+function closeCollectionPayment(returnToOrigin=true){
+ const origin=paymentOrigin;paymentOrigin=null;
+ rpmCloseDetail('collectionPaymentModal');
+ if(returnToOrigin&&origin?.operationId)openOperationDetail(origin.operationId);
+ else if(returnToOrigin&&origin?.fromAccount)openCollectionDetail(origin.fromAccount);
+}
+async function openCollectionPayment(id, origin=null){
+ const m=document.getElementById('collectionPaymentModal'), f=document.getElementById('collectionPaymentForm');
+ if(!m||!f||!rpmCanWriteRecords()||!window.rpmDb||paymentOpening||m.classList.contains('open'))return false;
+ paymentOpening=true;
+ const originModal=origin?.operationId?'operationDetailModal':origin?.fromAccount?'collectionDetailModal':'';
+ try{
+   const [snap,payments]=await Promise.all([rpmDb.collection('collections').doc(id).get(),rpmScopedQuery('collectionPayments').where('accountId','==',id).get()]);
+   if(originModal&&!document.getElementById(originModal)?.classList.contains('open'))return false;
+   if(!snap.exists){showToast('La cuenta ya no está disponible.');return false;}
+   const a={...snap.data(),id};
+   rpmCollections=[...rpmCollections.filter(x=>x.id!==id),a];
+   rpmCollectionPayments=[...rpmCollectionPayments.filter(x=>x.accountId!==id),...payments.docs.map(d=>({...d.data(),id:d.id}))];
+   const balance=colBalance(a);
+   if(a.active===false||['Pagado','Bloqueado'].includes(a.status)||balance<=0){showToast('La cuenta está bloqueada o no tiene saldo por cobrar.');return false;}
+   paymentOrigin=origin;f.reset();
+   f.elements.accountId.value=id;f.elements.amount.max=balance;
+   const now=new Date();f.elements.paymentDate.value=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+   document.getElementById('paymentContext').textContent=`${a.contactName||'Cuenta'} · Saldo pendiente: ${colMoney(balance)}`;
+   document.getElementById('paymentStatus').textContent='';
+   m.classList.add('open');m.setAttribute('aria-hidden','false');f.elements.amount.focus();return true;
+ }catch(error){console.error('Consulta de abonos',error);showToast(rpmWriteError(error,'No se pudo abrir el abono.'));return false;}
+ finally{paymentOpening=false;}
+}
+async function saveCollectionPayment(e){
+ e.preventDefault();
+ const form=e.currentTarget,btn=form.querySelector('[type=submit]'),status=document.getElementById('paymentStatus');
+ if(!window.rpmDb||!rpmCanWriteRecords()||btn.disabled)return;
+ const d=Object.fromEntries(new FormData(form)),amount=colNum(d.amount),cents=Math.round(amount*100);
+ if(!d.accountId||cents<=0){status.textContent='Captura un abono válido.';return;}
+ btn.disabled=true;status.textContent='Registrando abono…';
+ form.querySelector('[data-close-collection-payment]')?.setAttribute('disabled','');
+ document.querySelector('#collectionPaymentModal .modal-close').disabled=true;
+ const acctRef=rpmDb.collection('collections').doc(d.accountId), payRef=rpmDb.collection('collectionPayments').doc();
+ const timestamp=firebase.firestore.FieldValue.serverTimestamp();
+ let invalid='';
+ try{
+   await rpmDb.runTransaction(async tx=>{
+     invalid='';
+     const snap=await tx.get(acctRef);
+     const a=snap.exists?{...snap.data(),id:snap.id}:null;
+     if(!a||a.active===false||['Bloqueado','Pagado'].includes(a.status)){invalid='La cuenta ya no admite abonos.';throw Error(invalid);}
+     // Every payment updates this same account in the transaction. A concurrent
+     // writer changes its revision, so Firestore retries against the latest payments.
+     const history=await rpmScopedQuery('collectionPayments').where('accountId','==',a.id).get({source:'server'});
+     const paid=history.docs.reduce((n,row)=>n+Math.round(colNum(row.data().amount)*100),0);
+     const remaining=Math.round(colNum(a.totalAmount)*100)+Math.round(colNum(a.lateFee)*100)-paid-cents;
+     if(remaining<0){invalid='El abono supera el saldo actualizado. Cierra y vuelve a abrir la cuenta.';throw Error(invalid);}
+     tx.set(payRef,{...rpmCopyOwnership(a),accountId:a.id,operationId:a.operationId||'',contactName:a.contactName||'',propertyName:a.propertyName||'',amount:cents/100,paymentDate:d.paymentDate,method:d.method,reference:d.reference.trim(),notes:d.notes.trim(),createdAt:timestamp});
+     tx.update(acctRef,{status:remaining===0?'Pagado':'Parcial',updatedAt:timestamp});
+   });
+ }catch(error){console.error('Registro de abono',error);status.textContent=invalid||rpmWriteError(error,'No se pudo registrar el abono.');return;}
+ finally{btn.disabled=false;form.querySelector('[data-close-collection-payment]')?.removeAttribute('disabled');document.querySelector('#collectionPaymentModal .modal-close').disabled=false;}
+ const origin=paymentOrigin;
+ closeCollectionPayment(false);
+ await loadCollections();
+ if(origin?.operationId)openOperationDetail(origin.operationId);
+ else openCollectionDetail(d.accountId);
+ showToast('Abono registrado. El comprobante está en el estado de cuenta.');
+}
+function openCollectionDetail(id){const a=rpmCollections.find(x=>x.id===id),m=document.getElementById('collectionDetailModal'),box=document.getElementById('collectionDetailContent');if(!a||!m||!box)return;activeCollectionId=id;const pays=rpmCollectionPayments.filter(p=>p.accountId===id),st=colEffectiveStatus(a);box.innerHTML=`<span class="eyebrow">ESTADO DE CUENTA · V9.0</span><h3>${opEsc(a.contactName)} · ${opEsc(a.propertyName)}</h3><div class="collection-detail-grid"><div><small>Estado</small><strong>${opEsc(st)}</strong></div><div><small>Importe total</small><strong>${colMoney(a.totalAmount)}</strong></div><div><small>Recargos</small><strong>${colMoney(a.lateFee)}</strong></div><div><small>Abonado</small><strong>${colMoney(colPaid(a))}</strong></div><div><small>Saldo</small><strong>${colMoney(colBalance(a))}</strong></div><div><small>Vencimiento</small><strong>${opEsc(colDate(a.dueDate))}</strong></div></div><div class="crm-card-actions"><button class="secondary-button" id="editCollectionCurrent">Editar cuenta</button>${rpmCanWriteRecords()&&!['Pagado','Bloqueado'].includes(st)?'<button class="primary-button" id="payCollectionCurrent">＋ Registrar abono</button>':''}</div><div class="crm-card-actions"><button class="secondary-button" id="rpm68Statement">PDF estado de cuenta</button></div><h4>Historial de abonos</h4><div class="payment-history">${pays.map(p=>`<div class="payment-row"><div><strong>${colMoney(p.amount)}</strong><small>${opEsc(p.method||'Pago')}</small></div><div><strong>${opEsc(colDate(p.paymentDate))}</strong><small>Fecha</small></div><div><strong>${opEsc(p.reference||'Sin referencia')}</strong><small>${opEsc(p.notes||'')}</small></div><div><button class="secondary-button" data-rpm68-receipt="${opEsc(p.id)}">PDF</button><button class="secondary-button" data-payment-wa="${opEsc(p.id)}">Preparar WhatsApp</button></div></div>`).join('')||'<div class="empty-state"><p>Sin abonos registrados.</p></div>'}</div>`;box.querySelector('#rpm68Statement').onclick=()=>rpm68StatementPdf(a,pays);box.querySelectorAll('[data-rpm68-receipt]').forEach(b=>b.onclick=()=>{const p=pays.find(x=>x.id===b.dataset.rpm68Receipt);if(p){const ordered=pays.slice().sort((x,y)=>String(x.paymentDate).localeCompare(String(y.paymentDate)));const prior=ordered.filter(x=>x.id!==p.id&&String(x.paymentDate)<=String(p.paymentDate)).reduce((n,x)=>n+colNum(x.amount),0);rpm68OpenReceipt(a,p,Math.max(0,colNum(a.totalAmount)+colNum(a.lateFee)-prior-colNum(p.amount)));}});box.querySelectorAll('[data-payment-wa]').forEach(b=>b.onclick=()=>{const p=pays.find(x=>x.id===b.dataset.paymentWa);if(p)rpm68PaymentWhatsApp(a,p.amount,colBalance(a));});box.querySelector('#editCollectionCurrent').onclick=()=>{m.classList.remove('open');openCollectionAccount(id)};box.querySelector('#payCollectionCurrent')?.addEventListener('click',async()=>{if(await openCollectionPayment(id,{fromAccount:id}))rpmCloseDetail('collectionDetailModal');});m.classList.add('open');m.setAttribute('aria-hidden','false')}
+document.getElementById('newCollectionAccount')?.addEventListener('click',()=>openCollectionAccount());document.getElementById('collectionAccountForm')?.addEventListener('submit',saveCollectionAccount);document.getElementById('collectionPaymentForm')?.addEventListener('submit',saveCollectionPayment);document.querySelectorAll('[data-close-collection-account]').forEach(b=>b.onclick=closeCollectionAccount);document.querySelectorAll('[data-close-collection-payment]').forEach(b=>b.onclick=()=>closeCollectionPayment());document.querySelectorAll('[data-close-collection-detail]').forEach(b=>b.onclick=()=>document.getElementById('collectionDetailModal')?.classList.remove('open'));['collectionSearch','collectionStatusFilter','collectionDueFilter'].forEach(id=>document.getElementById(id)?.addEventListener(id==='collectionSearch'?'input':'change',renderCollections));document.querySelector('[data-panel="collectionsPanel"]')?.addEventListener('click',loadCollections);
 
 // V10.0 - Dashboard, indicadores y reportes
 let v10Data={properties:[],crm:[],operations:[],collections:[],payments:[]};
@@ -1167,7 +1418,7 @@ function v10Bars(target,data){const el=document.getElementById(target);if(!el)re
 async function loadV10Data(){
  if(!window.rpmDb)return;
  const names=['properties','crmContacts','operations','collections','collectionPayments'];
- const results=await Promise.allSettled(names.map(name=>window.rpmDb.collection(name).get()));
+ const results=await Promise.allSettled(names.map(name=>rpmScopedQuery(name).get()));
  const data=results.map((result,i)=>{if(result.status==='rejected'){console.warn('Indicadores: colección inaccesible',names[i],result.reason);return [];}return result.value.docs.map(d=>({id:d.id,...d.data()}));});
  v10Data={properties:data[0],crm:data[1],operations:data[2],collections:data[3],payments:data[4]};
  renderV10Dashboard();renderV10Reports();
@@ -1178,7 +1429,7 @@ function renderV10Dashboard(){const days=document.getElementById('dashboardPerio
 function v10Filtered(){const days=document.getElementById('reportPeriod')?.value||'all',owner=document.getElementById('reportOwner')?.value||'all';const match=r=>v10InPeriod(r,days)&&(owner==='all'||(r.owner||'Sin asignar')===owner);return{crm:v10Data.crm.filter(x=>x.active!==false&&match(x)),ops:v10Data.operations.filter(x=>x.active!==false&&match(x)),cols:v10Data.collections.filter(x=>x.active!==false&&match(x))}}
 function renderV10Reports(){const owners=[...new Set([...v10Data.crm,...v10Data.operations,...v10Data.collections].map(x=>x.owner).filter(Boolean))].sort(),sel=document.getElementById('reportOwner');if(sel){const old=sel.value;sel.innerHTML='<option value="all">Todos los responsables</option>'+owners.map(x=>`<option>${opEsc(x)}</option>`).join('');sel.value=owners.includes(old)?old:'all'}const {crm,ops,cols}=v10Filtered(),closed=ops.filter(x=>x.status==='Cerrada'),amount=closed.reduce((s,x)=>s+v10Num(x.amount),0),pending=cols.reduce((s,x)=>s+v10Balance(x),0),sum=document.getElementById('reportSummary');if(sum)sum.innerHTML=`<div><strong>${crm.length}</strong><span>Contactos CRM</span></div><div><strong>${ops.length}</strong><span>Operaciones</span></div><div><strong>${v10Money(amount)}</strong><span>Importe cerrado</span></div><div><strong>${v10Money(pending)}</strong><span>Cartera pendiente</span></div>`;const allOwners=[...new Set([...crm,...ops,...cols].map(x=>x.owner||'Sin asignar'))].sort(),body=document.getElementById('advisorReportBody');if(body)body.innerHTML=allOwners.map(owner=>{const cc=crm.filter(x=>(x.owner||'Sin asignar')===owner),oo=ops.filter(x=>(x.owner||'Sin asignar')===owner),cl=oo.filter(x=>x.status==='Cerrada'),co=cols.filter(x=>(x.owner||'Sin asignar')===owner);return `<tr><td><strong>${opEsc(owner)}</strong></td><td>${cc.length}</td><td>${oo.length}</td><td>${cl.length}</td><td>${v10Money(cl.reduce((s,x)=>s+v10Num(x.amount),0))}</td><td>${v10Money(co.reduce((s,x)=>s+v10Balance(x),0))}</td></tr>`}).join('')||'<tr><td colspan="6">Sin información para el filtro seleccionado.</td></tr>'}
 function exportV10Csv(){const {crm,ops,cols}=v10Filtered(),rows=[['Metrica','Valor'],['Contactos CRM',crm.length],['Operaciones',ops.length],['Operaciones cerradas',ops.filter(x=>x.status==='Cerrada').length],['Importe cerrado',ops.filter(x=>x.status==='Cerrada').reduce((s,x)=>s+v10Num(x.amount),0)],['Cartera pendiente',cols.reduce((s,x)=>s+v10Balance(x),0)],[],['Responsable','Tipo','Cliente','Propiedad','Estado','Importe']];ops.forEach(x=>rows.push([x.owner||'Sin asignar',x.type||'',x.contactName||'',x.propertyName||'',x.status||'',v10Num(x.amount)]));const csv='\ufeff'+rows.map(r=>r.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\n'),blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`RPM_Reporte_V10_${new Date().toISOString().slice(0,10)}.csv`;a.click();URL.revokeObjectURL(url);showToast('Reporte CSV generado.')}
-document.getElementById('refreshDashboard')?.addEventListener('click',loadV10Data);document.getElementById('dashboardPeriod')?.addEventListener('change',renderV10Dashboard);['reportPeriod','reportOwner'].forEach(id=>document.getElementById(id)?.addEventListener('change',renderV10Reports));document.getElementById('exportExecutiveReport')?.addEventListener('click',exportV10Csv);document.querySelector('[data-panel="dashboardPanel"]')?.addEventListener('click',loadV10Data);document.querySelector('[data-panel="reportsPanel"]')?.addEventListener('click',()=>{loadV10Data()});if(document.body.classList.contains("confi-mode")) setTimeout(loadV10Data,2200);
+document.getElementById('refreshDashboard')?.addEventListener('click',loadV10Data);document.getElementById('dashboardPeriod')?.addEventListener('change',renderV10Dashboard);['reportPeriod','reportOwner'].forEach(id=>document.getElementById(id)?.addEventListener('change',renderV10Reports));document.getElementById('exportExecutiveReport')?.addEventListener('click',exportV10Csv);document.querySelector('[data-panel="dashboardPanel"]')?.addEventListener('click',loadV10Data);document.querySelector('[data-panel="reportsPanel"]')?.addEventListener('click',()=>{loadV10Data()});
 
 // V11.0 - Automatizaciones, recordatorios e integraciones
 const v11SettingsKey='rpm.v11.automationSettings',v11TemplatesKey='rpm.v11.whatsappTemplates';
@@ -1197,7 +1448,7 @@ function v11Render(){const alerts=v11BuildAlerts(),summary=document.getElementBy
 async function v11Run(){showToast('Revisando CRM, operaciones y cobranza…');await v11EnsureData();v11Render();showToast('Revisión de automatizaciones completada.')}
 document.getElementById('automationSettingsForm')?.addEventListener('submit',e=>{e.preventDefault();const f=e.currentTarget,s={crmEnabled:f.crmEnabled.checked,crmDays:Number(f.crmDays.value)||0,collectionEnabled:f.collectionEnabled.checked,collectionDays:Number(f.collectionDays.value)||0,operationEnabled:f.operationEnabled.checked};localStorage.setItem(v11SettingsKey,JSON.stringify(s));v11Render();showToast('Reglas de automatización guardadas.')});
 document.getElementById('whatsappTemplatesForm')?.addEventListener('submit',e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.currentTarget).entries());localStorage.setItem(v11TemplatesKey,JSON.stringify(d));showToast('Plantillas de WhatsApp guardadas.')});
-document.getElementById('runAutomationCheck')?.addEventListener('click',v11Run);document.getElementById('refreshAutomationAlerts')?.addEventListener('click',v11Run);document.querySelector('[data-panel="automationsPanel"]')?.addEventListener('click',v11Run);v11LoadForms();setTimeout(()=>{if(document.getElementById('automationsPanel'))v11Run()},2600);
+document.getElementById('runAutomationCheck')?.addEventListener('click',v11Run);document.getElementById('refreshAutomationAlerts')?.addEventListener('click',v11Run);document.querySelector('[data-panel="automationsPanel"]')?.addEventListener('click',async()=>{await v11EnsureData();v11Render();});v11LoadForms();
 
 /* ===== V12.0 · Seguridad, respaldo y publicación ===== */
 const V12_COLLECTIONS=['properties','developments','developmentUnits','zones','publicLeads','crmContacts','crmActivities','operations','collections','collectionPayments','settings'];
@@ -1206,39 +1457,8 @@ function v12Escape(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','
 function v12LoadChecks(){let saved={};try{saved=JSON.parse(localStorage.getItem(V12_CHECK_KEY)||'{}')}catch(e){}document.querySelectorAll('[data-v12-check]').forEach(x=>{x.checked=!!saved[x.dataset.v12Check];x.onchange=()=>{const all={};document.querySelectorAll('[data-v12-check]').forEach(c=>all[c.dataset.v12Check]=c.checked);localStorage.setItem(V12_CHECK_KEY,JSON.stringify(all))}})}
 async function v12Audit(){const checks=[];checks.push({name:'Conexión Firebase',ok:!!window.rpmDb,detail:window.rpmDb?'Firestore inicializado':'Firestore no disponible'});checks.push({name:'Sesión autenticada',ok:!!window.firebase?.auth?.().currentUser,detail:window.firebase?.auth?.().currentUser?.email||'Sin usuario autenticado'});const secure=location.protocol==='https:'||['localhost','127.0.0.1'].includes(location.hostname);checks.push({name:'Conexión segura HTTPS',ok:secure,detail:secure?'Contexto seguro':'Publica con HTTPS antes de producción'});checks.push({name:'Diseño responsive',ok:!document.documentElement.scrollWidth||document.documentElement.scrollWidth<=window.innerWidth+2,detail:document.documentElement.scrollWidth<=window.innerWidth+2?'Sin desbordamiento horizontal detectado':'Se detectó desbordamiento horizontal'});let readable=0;if(window.rpmDb){for(const c of ['properties','crmContacts','operations','collections']){try{await window.rpmDb.collection(c).limit(1).get();readable++}catch(e){}}}checks.push({name:'Colecciones operativas',ok:readable===4,detail:`${readable}/4 colecciones críticas accesibles`});const box=document.getElementById('systemAuditList');if(box)box.innerHTML=checks.map(x=>`<div class="security-check ${x.ok?'ok':'warn'}"><b>${x.ok?'✓':'!'}</b><div><strong>${v12Escape(x.name)}</strong><small>${v12Escape(x.detail)}</small></div></div>`).join('');const ok=checks.filter(x=>x.ok).length,sum=document.getElementById('securitySummary');if(sum)sum.innerHTML=`<div><strong>${ok}/${checks.length}</strong><span>Pruebas correctas</span></div><div><strong>${window.rpmDb?'Activa':'Revisar'}</strong><span>Base de datos</span></div><div><strong>${secure?'HTTPS':'Pendiente'}</strong><span>Seguridad web</span></div><div><strong>V12.0</strong><span>Versión técnica</span></div>`;showToast(ok===checks.length?'Diagnóstico completado sin alertas.':'Diagnóstico completado. Hay puntos por revisar.');return checks}
 function v12Serializable(v){if(v?.toDate)return v.toDate().toISOString();if(Array.isArray(v))return v.map(v12Serializable);if(v&&typeof v==='object'){const o={};for(const [k,x] of Object.entries(v))o[k]=v12Serializable(x);return o}return v}
-async function v12Backup(){if(!window.rpmDb){showToast('Firebase no está disponible para generar el respaldo.');return}const btn=document.getElementById('exportSystemBackup'),status=document.getElementById('backupStatus');if(btn)btn.disabled=true;if(status)status.textContent='Generando respaldo…';const backup={system:'RPM Inmobiliario',version:'12.0',createdAt:new Date().toISOString(),collections:{},errors:{}};for(const name of V12_COLLECTIONS){try{const snap=await window.rpmDb.collection(name).get();backup.collections[name]=snap.docs.map(d=>({id:d.id,...v12Serializable(d.data())}))}catch(e){backup.errors[name]=e?.message||'Sin acceso'}}const blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`RPM_respaldo_${new Date().toISOString().slice(0,10)}.json`;document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(a.href);if(btn)btn.disabled=false;if(status)status.textContent=`Respaldo generado: ${Object.keys(backup.collections).length} colecciones · ${Object.keys(backup.errors).length} con alerta.`;const cb=document.querySelector('[data-v12-check="backup"]');if(cb){cb.checked=true;cb.dispatchEvent(new Event('change'))}showToast('Respaldo JSON generado.');}
-document.getElementById('runSystemAudit')?.addEventListener('click',v12Audit);document.getElementById('exportSystemBackup')?.addEventListener('click',v12Backup);document.querySelector('[data-panel="securityPanel"]')?.addEventListener('click',()=>setTimeout(v12Audit,80));v12LoadChecks();
-
-/* ===== V12.0.5 · Nueva acción global ===== */
-const QUICK_ACTIONS=[
-  {id:'property',panel:'propertiesPanel',button:'newProperty',icon:'⌂',title:'Registrar propiedad',desc:'Alta de casa, terreno, predio u otro inmueble.'},
-  {id:'development',panel:'developmentManagerPanel',button:'newDevelopment',icon:'▦',title:'Crear desarrollo',desc:'Nuevo proyecto inmobiliario administrable.'},
-  {id:'unit',panel:'developmentManagerPanel',button:'newDevelopmentUnit',icon:'▤',title:'Agregar unidad',desc:'Residencia, departamento, terreno o local dentro de un desarrollo.'},
-  {id:'zone',panel:'mapsPanel',button:'newZone',icon:'⌖',title:'Crear zona',desc:'Nueva zona comercial para mapas y ubicación.'},
-  {id:'crm',panel:'crmPanel',button:'newCrmContact',icon:'◎',title:'Nuevo contacto CRM',desc:'Registrar prospecto, cliente, propietario o inversionista.'},
-  {id:'operation',panel:'documentsPanel',button:'newOperation',icon:'↗',title:'Nueva operación',desc:'Crear apartado, venta o renta con expediente.'},
-  {id:'collection',panel:'collectionsPanel',button:'newCollectionAccount',icon:'$',title:'Nueva cuenta por cobrar',desc:'Abrir una cuenta vinculada a una operación.'},
-  {id:'automation',panel:'automationsPanel',button:'runAutomationCheck',icon:'⚡',title:'Ejecutar automatizaciones',desc:'Revisar seguimientos, documentos y vencimientos.'},
-  {id:'report',panel:'reportsPanel',button:'exportExecutiveReport',icon:'↓',title:'Exportar reporte',desc:'Descargar el resumen ejecutivo en CSV.'},
-  {id:'audit',panel:'securityPanel',button:'runSystemAudit',icon:'✓',title:'Diagnóstico del sistema',desc:'Comprobar Firebase, sesión, HTTPS y estructura.'},
-  {id:'backup',panel:'securityPanel',button:'exportSystemBackup',icon:'⇩',title:'Generar respaldo',desc:'Descargar respaldo lógico JSON de la información.'}
-];
-const QUICK_BY_PANEL={propertiesPanel:['property'],developmentManagerPanel:['development','unit'],mapsPanel:['zone'],crmPanel:['crm'],documentsPanel:['operation'],collectionsPanel:['collection'],automationsPanel:['automation'],reportsPanel:['report'],securityPanel:['audit','backup'],dashboardPanel:['property','development','crm','operation'],interestsPanel:['crm'],settingsPanel:['audit']};
-function quickActivePanel(){return document.querySelector('.rpm-panel.active-panel')?.id||'dashboardPanel'}
-function quickPanelLabel(id){return ({dashboardPanel:'Dashboard',reportsPanel:'Reportes',automationsPanel:'Automatizaciones',propertiesPanel:'Propiedades',developmentManagerPanel:'Desarrollos',mapsPanel:'Mapas y zonas',interestsPanel:'Interesados',crmPanel:'CRM',collectionsPanel:'Cobranza',documentsPanel:'Operaciones',securityPanel:'Seguridad y respaldo',settingsPanel:'Configuración'})[id]||'RPM'}
-function closeQuickAction(){const m=document.getElementById('quickActionModal');if(m){m.classList.remove('open');m.setAttribute('aria-hidden','true')}}
-function quickNavigate(panel){const nav=document.querySelector(`.nav-item[data-panel="${panel}"]`);if(nav)nav.click()}
-function runQuickAction(action){closeQuickAction();quickNavigate(action.panel);setTimeout(()=>{const b=document.getElementById(action.button);if(b&&!b.disabled)b.click();else showToast('Esta acción todavía no está disponible en el módulo seleccionado.')},90)}
-function openQuickAction(){const m=document.getElementById('quickActionModal'),grid=document.getElementById('quickActionGrid'),ctx=document.getElementById('quickActionContext');if(!m||!grid)return;const panel=quickActivePanel(),preferred=QUICK_BY_PANEL[panel]||[],ordered=[...QUICK_ACTIONS].sort((a,b)=>(preferred.includes(b.id)?1:0)-(preferred.includes(a.id)?1:0));if(ctx)ctx.textContent=`Estás en ${quickPanelLabel(panel)}. Las acciones relacionadas aparecen primero.`;let sectionDone=false;grid.innerHTML=ordered.map((a,i)=>{const pref=preferred.includes(a.id);let heading='';if(!pref&&!sectionDone){sectionDone=true;heading='<div class="quick-action-section">Otras acciones del RPM</div>'}return `${heading}<button type="button" class="quick-action-card ${pref?'context-action':''}" data-quick-action="${a.id}"><span class="quick-action-icon">${a.icon}</span><span><strong>${a.title}</strong><small>${a.desc}</small></span></button>`}).join('');grid.querySelectorAll('[data-quick-action]').forEach(b=>b.onclick=()=>{const a=QUICK_ACTIONS.find(x=>x.id===b.dataset.quickAction);if(a)runQuickAction(a)});m.classList.add('open');m.setAttribute('aria-hidden','false')}
-// Delegated handler survives panel refreshes and is bound exactly once.
-document.addEventListener('click', function rpmQuickActionDelegated(event){
-  const trigger=event.target.closest('#newAction');
-  if(!trigger)return;
-  event.preventDefault();
-  openQuickAction();
-});
-document.querySelectorAll('[data-close-quick-action]').forEach(b=>b.addEventListener('click',closeQuickAction));
-document.getElementById('quickActionModal')?.addEventListener('click',e=>{if(e.target.id==='quickActionModal')closeQuickAction()});
+async function v12Backup(){if(!window.rpmDb){showToast('Firebase no está disponible para generar el respaldo.');return}if(!['superadmin','admin','administrador'].includes(window.rpmCurrentProfile?.role)){showToast('Solo Administración puede generar un respaldo.');return;}const btn=document.getElementById('exportSystemBackup'),status=document.getElementById('backupStatus');if(btn)btn.disabled=true;if(status)status.textContent='Generando respaldo…';const backup={system:'RPM Inmobiliario',version:'12.2.8',createdAt:new Date().toISOString(),collections:{},errors:{}};for(const name of V12_COLLECTIONS){try{const snap=await rpmScopedQuery(name).get();backup.collections[name]=snap.docs.map(d=>({id:d.id,...v12Serializable(d.data())}))}catch(e){backup.errors[name]=e?.message||'Sin acceso'}}const blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`RPM_respaldo_${new Date().toISOString().slice(0,10)}.json`;document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(a.href);if(btn)btn.disabled=false;if(status)status.textContent=`Respaldo generado: ${Object.keys(backup.collections).length} colecciones · ${Object.keys(backup.errors).length} con alerta.`;const cb=document.querySelector('[data-v12-check="backup"]');if(cb){cb.checked=true;cb.dispatchEvent(new Event('change'))}showToast('Respaldo JSON generado.');}
+document.getElementById('runSystemAudit')?.addEventListener('click',v12Audit);document.getElementById('exportSystemBackup')?.addEventListener('click',v12Backup);v12LoadChecks();
 
 // V12.0.6 - Ubicación geográfica, mapas públicos y reporte PDF
 const v1206Maps = new Map();
@@ -1249,7 +1469,8 @@ let v1206PublicMapInstance=null;
 async function v1206PublicMap(){
  const el=document.getElementById('publicGeoMap')||document.getElementById('rpmLandingGeoMap');
  if(!el)return;
- if(!window.L||!window.rpmDb){console.info('Mapa público omitido: Leaflet o Firebase no disponible.');return;}
+ const status=document.getElementById('publicMapStatus');
+ if(!window.L||!window.rpmDb){if(status)status.textContent='El mapa no está disponible en este momento.';return;}
  if(v1206PublicMapInstance){v1206PublicMapInstance.invalidateSize();return;}
  const map=L.map(el).setView([20.8169,-102.7635],12);v1206PublicMapInstance=map;
  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'&copy; OpenStreetMap',maxZoom:19}).addTo(map);
@@ -1261,13 +1482,14 @@ async function v1206PublicMap(){
  requests.forEach((r,i)=>{if(r.status==='rejected')console.warn('Mapa público: no se pudo leer',i?'publicDevelopments':'publicProperties',r.reason)});
  const ps=requests[0].status==='fulfilled'?requests[0].value.docs:[];
  const ds=requests[1].status==='fulfilled'?requests[1].value.docs:[];
- const rows=[...ps.map(d=>({id:d.id,...d.data(),kind:'Propiedad'})).filter(d=>d.active!==false&&d.locationPrivacy!=='private'),...ds.map(d=>({id:d.id,...d.data(),kind:'Desarrollo'})).filter(d=>d.active!==false&&d.locationPrivacy!=='private')].filter(v1206Coords);
+ const rows=[...ps.map(d=>({id:d.id,...d.data(),kind:'Propiedad'})).filter(d=>d.active!==false&&d.published!==false&&d.locationPrivacy!=='private'),...ds.map(d=>({id:d.id,...d.data(),kind:'Desarrollo'})).filter(d=>d.active!==false&&d.published!==false&&d.locationPrivacy!=='private')].filter(v1206Coords);
+ if(status)status.textContent=requests.some(r=>r.status==='rejected')?'Parte del inventario del mapa no se pudo cargar.':rows.length?'':'Todavía no hay ubicaciones públicas con coordenadas.';
  rows.forEach(x=>{const label=x.name||x.title||'Inmueble';const html=`<div class="geo-popup"><strong>${escapeHtml(label)}</strong><small>${escapeHtml(x.kind)} · ${escapeHtml(x.zone||x.city||'')}</small><small>${escapeHtml(x.price||'Consultar precio')}</small><button type="button" class="secondary-button" data-geo-open="${escapeHtml(x.id)}" data-geo-kind="${x.kind}">Ver detalles</button></div>`;L.marker([Number(x.latitude),Number(x.longitude)]).addTo(map).bindPopup(html)});
  map.on('popupopen',e=>{e.popup.getElement()?.querySelector('[data-geo-open]')?.addEventListener('click',ev=>{const id=ev.currentTarget.dataset.geoOpen,kind=ev.currentTarget.dataset.geoKind,row=rows.find(x=>x.id===id&&x.kind===kind);if(kind==='Propiedad'){const found=properties.find(p=>p.id===id);if(!found)properties.push(row);else Object.assign(found,row);openPublicPropertyDetail(id);}else if(kind==='Desarrollo'){document.getElementById('publicDevelopmentsGrid')?.scrollIntoView({behavior:'smooth',block:'center'});showToast('Desarrollo: '+(row?.name||''));}else showToast(row?.name||'Ficha del inmueble')})});
  if(rows.length)map.fitBounds(rows.map(x=>[Number(x.latitude),Number(x.longitude)]),{padding:[25,25],maxZoom:14});
  setTimeout(()=>map.invalidateSize(),350);
 }
-setTimeout(v1206PublicMap,3500);
+
 function v1206Pdf(){const {crm,ops,cols}=v10Filtered(),closed=ops.filter(x=>x.status==='Cerrada'),period=document.getElementById('reportPeriod')?.selectedOptions[0]?.textContent||'Todo',owner=document.getElementById('reportOwner')?.selectedOptions[0]?.textContent||'Todos';const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const rows=ops.map(x=>`<tr><td>${esc(x.owner||'Sin asignar')}</td><td>${esc(x.type)}</td><td>${esc(x.contactName)}</td><td>${esc(x.propertyName)}</td><td>${esc(x.status)}</td><td>${esc(v10Money(x.amount))}</td></tr>`).join('');const html=`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Reporte RPM Inmobiliario</title><style>@page{size:A4;margin:16mm}body{font:12px Arial;color:#1e3347}header{border-bottom:3px solid #16628c;padding-bottom:16px}h1{font-size:25px;margin:4px 0;color:#153955}h2{font-size:16px;margin-top:24px}.muted{color:#687e91}.metrics{display:flex;gap:10px;margin-top:22px}.metric{border:1px solid #d8e4ec;padding:12px;flex:1;border-radius:8px}.metric strong{display:block;font-size:18px;color:#14628e}table{width:100%;border-collapse:collapse;margin-top:12px}th{background:#164d70;color:white;text-align:left}td,th{padding:9px;border-bottom:1px solid #dae3e9}tr{break-inside:avoid}footer{margin-top:30px;color:#6a8191;font-size:10px}@media print{button{display:none}}</style></head><body><header><div class="muted">${esc(rpmBrand?.name||'RPM Inmobiliario')} · RPM INMOBILIARIO</div><h1>Reporte ejecutivo</h1><div>Periodo: ${esc(period)} · Responsable: ${esc(owner)}</div><div class="muted">Generado: ${esc(new Date().toLocaleString('es-MX'))}</div></header><div class="metrics"><div class="metric">Contactos CRM<strong>${crm.length}</strong></div><div class="metric">Operaciones<strong>${ops.length}</strong></div><div class="metric">Importe cerrado<strong>${esc(v10Money(closed.reduce((s,x)=>s+v10Num(x.amount),0)))}</strong></div><div class="metric">Cartera pendiente<strong>${esc(v10Money(cols.reduce((s,x)=>s+v10Balance(x),0)))}</strong></div></div><h2>Detalle de operaciones</h2><table><thead><tr><th>Responsable</th><th>Tipo</th><th>Cliente</th><th>Inmueble</th><th>Estado</th><th>Importe</th></tr></thead><tbody>${rows||'<tr><td colspan="6">Sin operaciones para el filtro seleccionado.</td></tr>'}</tbody></table><footer>Documento generado desde RPM Inmobiliario. Información sujeta a los registros del sistema.</footer><script>window.onload=()=>window.print()<\/script></body></html>`;const w=window.open('','_blank');if(!w){showToast('Permite ventanas emergentes para exportar PDF.');return}w.document.open();w.document.write(html);w.document.close()}
 document.getElementById('exportExecutivePdf')?.addEventListener('click',v1206Pdf);
 
@@ -1284,7 +1506,7 @@ function rpm68OperationWa(o){const missing=OP_DOCS.filter((d,i)=>!o.checklist?.[
 function rpm68PaymentWhatsApp(a,amount,balance){const phone=rpm68PhoneOf(a.contactId);if(!phone){showToast('Abono guardado. Sin teléfono CRM para preparar WhatsApp.');return;}rpm68Wa(phone,`Hola ${a.contactName||''}, confirmamos el registro de un abono de ${colMoney(amount)} para ${a.propertyName||'su inmueble'}. Su saldo restante es ${colMoney(balance)}. Gracias por su pago. Este mensaje se envía al confirmar en WhatsApp.`);}
 async function rpm68LoadPhone(){try{if(!window.rpmDb)return;const d=await rpmDb.collection('publicSettings').doc('communication').get();const phone=RPM_OFFICIAL_WHATSAPP;const input=document.getElementById('rpm68Phone');if(input)input.value=phone;}catch(e){console.warn('Configuración WhatsApp',e);}}
 document.getElementById('rpm68PhoneForm')?.addEventListener('submit',async e=>{e.preventDefault();const phone=document.getElementById('rpm68Phone').value.replace(/\D/g,'');if(phone!==RPM_OFFICIAL_WHATSAPP){showToast('Esta versión utiliza el número oficial 3782043784.');document.getElementById('rpm68Phone').value=RPM_OFFICIAL_WHATSAPP;return;}try{await rpmDb.collection('publicSettings').doc('communication').set({whatsapp:phone,updatedAt:firebase.firestore.FieldValue.serverTimestamp()},{merge:true});showToast('WhatsApp oficial guardado.');}catch(err){console.error(err);showToast('No se pudo guardar. Se requiere rol administrador.');}});
-if(document.body.classList.contains("confi-mode")) setTimeout(rpm68LoadPhone,2400);
+
 
 // Conciliación de disponibilidad basada en operaciones vigentes. No adivinar inmuebles con nombres duplicados.
 async function rpm68SyncOperationProperty(propertyRef){
@@ -1302,7 +1524,7 @@ document.querySelectorAll('[data-rpm68-view]').forEach(b=>b.addEventListener('cl
 
 
 // V12.0.6.9 - marca configurable y aislamiento portal/admin.
-const RPM_DEFAULT_BRAND={name:'YB LUXE LIVING INMOBILIARIA',logo:(window.location.pathname.includes('/rpm/')?'../':'')+'assets/logo-yb-luxe-living.png'};
+const RPM_DEFAULT_BRAND={name:'YB LUXE LIVING INMOBILIARIA',logo:defaultLogoUrl};
 let rpmBrand={...RPM_DEFAULT_BRAND};
 function applyBranding(){
  document.querySelectorAll('[data-brand-name]').forEach(el=>el.textContent=rpmBrand.name);
@@ -1326,11 +1548,33 @@ const RPM121_CHILDREN={superadmin:['administrador','broker'],administrador:['bro
 function rpm121Escape(v=''){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function rpm121Role(role){return role==='admin'?'administrador':role==='asesor'?'consultor':role;}
 function rpm121AllowedChildren(role){return RPM121_CHILDREN[role]||RPM121_CHILDREN[rpm121Role(role)]||[];}
-async function rpm121Api(path,options={}){const user=window.rpmAuth?.currentUser;if(!user)throw Error('Inicia sesión nuevamente.');const token=await user.getIdToken();const response=await fetch('/api/team'+path,{method:options.method||'GET',headers:{Authorization:'Bearer '+token,...(options.body?{'Content-Type':'application/json'}:{})},body:options.body?JSON.stringify(options.body):undefined,cache:'no-store'});let data={};try{data=await response.json()}catch{}if(!response.ok)throw Error(data.error||'No se pudo completar la acción.');return data;}
+async function rpm121Api(path,options={}){const user=window.rpmAuth?.currentUser;if(!user)throw Error('Inicia sesión nuevamente.');const token=await user.getIdToken();const response=await fetch('/api/team'+path,{method:options.method||'GET',headers:{Authorization:'Bearer '+token,...(options.body?{'Content-Type':'application/json'}:{})},body:options.body?JSON.stringify(options.body):undefined,cache:'no-store',signal:AbortSignal.timeout(15000)});let data={};try{data=await response.json()}catch{}if(!response.ok)throw Error(data.error||'No se pudo completar la acción.');return data;}
 function rpm121UpdateSummary(users=[],me={}){const el=document.getElementById('teamSummary');if(!el)return;const active=users.filter(u=>u.active!==false&&u.status!=='suspendido').length,suspended=users.length-active,vals=[users.length,active,suspended,RPM121_ROLE_LABELS[me.role]||me.role||'—'];el.querySelectorAll('strong').forEach((x,i)=>x.textContent=vals[i]??'—');}
-async function rpm121LoadTeam(){const info=document.getElementById('teamInfo'),body=document.getElementById('teamUsersBody'),form=document.getElementById('teamCreateForm'),roleSelect=document.getElementById('teamRoleSelect');if(!info||!body)return;try{const me=await rpm121Api('/me'),allowed=rpm121AllowedChildren(me.role);info.innerHTML=`Sesión: <strong>${rpm121Escape(me.name||me.folio)}</strong> · ${rpm121Escape(RPM121_ROLE_LABELS[me.role]||me.role)}. ${allowed.length?'Puedes dar de alta: '+allowed.map(r=>RPM121_ROLE_LABELS[r]).join(', '):'Este perfil no crea usuarios.'}`;if(form){form.hidden=!allowed.length;if(roleSelect){roleSelect.innerHTML=allowed.map(r=>`<option value="${r}">${rpm121Escape(RPM121_ROLE_LABELS[r])}</option>`).join('');}}
- const {users}=await rpm121Api('/users');rpm121UpdateSummary(users,me);body.innerHTML=users.map(u=>`<tr><td><strong>${rpm121Escape(u.folio||'—')}</strong></td><td>${rpm121Escape(u.name)}<small>${rpm121Escape(u.email||'')}</small></td><td>${rpm121Escape(RPM121_ROLE_LABELS[u.role]||u.role)}</td><td>${rpm121Escape(u.parentName||u.parentUid||'—')}</td><td><span class="status-chip ${u.active===false?'warn':'ok'}">${u.active===false?'Suspendido':'Activo'}</span></td><td><button class="secondary-button team-toggle" data-uid="${rpm121Escape(u.uid)}" data-status="${u.active===false?'activo':'suspendido'}">${u.active===false?'Reactivar':'Suspender'}</button></td></tr>`).join('')||'<tr><td colspan="6">Todavía no hay usuarios visibles en tu equipo.</td></tr>';body.querySelectorAll('.team-toggle').forEach(b=>b.addEventListener('click',async()=>{const action=b.dataset.status==='suspendido'?'Suspender':'Reactivar';if(!confirm(`${action} esta cuenta? El historial no se eliminará.`))return;try{b.disabled=true;await rpm121Api('/users/'+encodeURIComponent(b.dataset.uid)+'/status',{method:'POST',body:{status:b.dataset.status}});showToast(`Usuario ${b.dataset.status}.`);await rpm121LoadTeam()}catch(e){showToast(e.message)}finally{b.disabled=false}}));}catch(e){info.textContent='Usuarios y equipos no disponible: '+e.message;body.innerHTML='<tr><td colspan="6">Configura el servicio V12.1 en tu servidor para administrar Authentication de forma segura.</td></tr>';rpm121UpdateSummary([],window.rpmCurrentProfile||{});}}
+async function rpm121LoadTeam(){const info=document.getElementById('teamInfo'),body=document.getElementById('teamUsersBody'),form=document.getElementById('teamCreateForm'),roleSelect=document.getElementById('teamRoleSelect');if(!info||!body)return;try{const me=await rpm121Api('/me'),allowed=rpm121AllowedChildren(me.role);info.innerHTML=`Sesión: <strong>${rpm121Escape(me.name||me.folio)}</strong> · ${rpm121Escape(RPM121_ROLE_LABELS[me.role]||me.role)}. ${allowed.length?'Puedes dar de alta: '+allowed.map(r=>RPM121_ROLE_LABELS[r]).join(', '):'Este perfil no crea usuarios.'}`;const {users}=await rpm121Api('/users');
+ if(form&&roleSelect){
+   const global=['superadmin','administrador'].includes(rpm121Role(me.role)), parentSelect=document.getElementById('teamParentSelect');
+   const parents=[me,...(global?users:[])].filter(u=>u.active!==false&&u.status!=='suspendido'&&rpm121AllowedChildren(u.role).some(r=>r!=='administrador'||rpm121Role(me.role)==='superadmin'));
+   form.hidden=!parents.length;
+   const previous=parentSelect.value;
+   parentSelect.replaceChildren(...parents.map(u=>new Option((u.name||u.email||u.uid)+' · '+(RPM121_ROLE_LABELS[u.role]||u.role),u.uid)));
+   if(parents.some(u=>u.uid===previous))parentSelect.value=previous;
+   function syncRoles(){const picked=parents.find(u=>u.uid===parentSelect.value), roles=rpm121AllowedChildren(picked?.role).filter(r=>r!=='administrador'||rpm121Role(me.role)==='superadmin');
+     roleSelect.replaceChildren(...roles.map(r=>new Option(RPM121_ROLE_LABELS[r]||r,r)));}
+   parentSelect.onchange=syncRoles;syncRoles();
+ }
+ rpm121UpdateSummary(users,me);body.innerHTML=users.map(u=>`<tr><td><strong>${rpm121Escape(u.folio||'—')}</strong></td><td>${rpm121Escape(u.name)}<small>${rpm121Escape(u.email||'')}</small></td><td>${rpm121Escape(RPM121_ROLE_LABELS[u.role]||u.role)}</td><td>${rpm121Escape(u.parentName||u.parentUid||'—')}</td><td><span class="status-chip ${u.active===false?'warn':'ok'}">${u.active===false?'Suspendido':'Activo'}</span></td><td><button class="secondary-button team-toggle" data-uid="${rpm121Escape(u.uid)}" data-status="${u.active===false?'activo':'suspendido'}">${u.active===false?'Reactivar':'Suspender'}</button></td></tr>`).join('')||'<tr><td colspan="6">Todavía no hay usuarios visibles en tu equipo.</td></tr>';body.querySelectorAll('.team-toggle').forEach(b=>b.addEventListener('click',async()=>{const action=b.dataset.status==='suspendido'?'Suspender':'Reactivar';if(!confirm(`${action} esta cuenta? El historial no se eliminará.`))return;try{b.disabled=true;await rpm121Api('/users/'+encodeURIComponent(b.dataset.uid)+'/status',{method:'POST',body:{status:b.dataset.status}});showToast(`Usuario ${b.dataset.status}.`);await rpm121LoadTeam()}catch(e){showToast(e.message)}finally{b.disabled=false}}));}catch(e){if(form)form.hidden=true;info.textContent='Usuarios y equipos no disponible: '+e.message;body.innerHTML='<tr><td colspan="6">Configura el servicio V12.1 en tu servidor para administrar Authentication de forma segura.</td></tr>';rpm121UpdateSummary([],window.rpmCurrentProfile||{});}}
 document.querySelector('[data-panel="teamPanel"]')?.addEventListener('click',rpm121LoadTeam);document.getElementById('teamRefresh')?.addEventListener('click',rpm121LoadTeam);
-document.getElementById('teamCreateForm')?.addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,btn=f.querySelector('button[type=submit]');try{btn.disabled=true;const d=Object.fromEntries(new FormData(f));const created=await rpm121Api('/users',{method:'POST',body:d});f.reset();document.getElementById('teamActivationLink').value=created.activationLink;document.getElementById('teamActivation').hidden=false;showToast('Usuario creado: '+created.folio);await rpm121LoadTeam()}catch(err){showToast(err.message)}finally{btn.disabled=false}});
+document.getElementById('teamCreateForm')?.addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,btn=f.querySelector('button[type=submit]');try{btn.disabled=true;const d=Object.fromEntries(new FormData(f));const created=await rpm121Api('/users',{method:'POST',body:d});f.reset();rpm122ContextPromise=null;void rpm122LoadContext();document.getElementById('teamActivationLink').value=created.activationLink;document.getElementById('teamActivation').hidden=false;showToast('Usuario creado: '+created.folio);await rpm121LoadTeam()}catch(err){showToast(err.message)}finally{btn.disabled=false}});
 document.getElementById('teamCopyActivation')?.addEventListener('click',()=>navigator.clipboard.writeText(document.getElementById('teamActivationLink').value).then(()=>showToast('Enlace copiado')).catch(()=>showToast('Selecciona y copia el enlace manualmente.')));
-if(document.body.classList.contains('confi-mode')) setTimeout(()=>rpm122LoadContext().catch(()=>{}),1200);
+
+
+
+// Start once after all feature registries and state declarations exist.
+initializeFirebaseTestConnection();
+if (document.body.classList.contains("confi-mode")) {
+  initializeRpmAuth();
+} else {
+  renderProperties();
+  if (!window.rpmDb) { const msg=document.querySelector("#propertyGrid .empty-state"); if(msg) msg.textContent="El catálogo no está disponible en este momento."; }
+  void Promise.allSettled([loadPublicDevelopments(), loadPublicProperties(), loadZones()]).then(v1206PublicMap);
+}

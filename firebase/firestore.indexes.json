@@ -1,0 +1,10 @@
+{
+  "indexes": [
+    {"collectionGroup":"collections","queryScope":"COLLECTION","fields":[{"fieldPath":"teamPath","arrayConfig":"CONTAINS"},{"fieldPath":"operationId","order":"ASCENDING"}]},
+    {"collectionGroup":"collectionPayments","queryScope":"COLLECTION","fields":[{"fieldPath":"teamPath","arrayConfig":"CONTAINS"},{"fieldPath":"accountId","order":"ASCENDING"}]},
+    {"collectionGroup":"operations","queryScope":"COLLECTION","fields":[{"fieldPath":"teamPath","arrayConfig":"CONTAINS"},{"fieldPath":"updatedAt","order":"DESCENDING"}]},
+    {"collectionGroup":"collections","queryScope":"COLLECTION","fields":[{"fieldPath":"teamPath","arrayConfig":"CONTAINS"},{"fieldPath":"updatedAt","order":"DESCENDING"}]},
+    {"collectionGroup":"collectionPayments","queryScope":"COLLECTION","fields":[{"fieldPath":"teamPath","arrayConfig":"CONTAINS"},{"fieldPath":"createdAt","order":"DESCENDING"}]}
+  ],
+  "fieldOverrides": []
+}

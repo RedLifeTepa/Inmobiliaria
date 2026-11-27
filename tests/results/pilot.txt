@@ -1,0 +1,10 @@
+PASS E13 alta real mediante API, superior y rol, folio y activación de contraseña en Auth
+PASS E13 ingreso de ambos vendedores con sus propias credenciales, uno en móvil
+PASS E08 catálogo anónimo, mapas y dos solicitudes reales en Firestore local; WhatsApp bloqueado
+PASS E09 Administración asigna cada solicitud al vendedor correspondiente
+PASS E09-E11 seguimiento, expediente, checklist, cuenta por cobrar y abono vinculados
+PASS E09-E11 Norte y Sur aislados, supervisor ve su equipo y Administración ve ambos
+PASS E11 nuevo ingreso: $100,000 − $25,000 = $75,000 y un comprobante
+PASS E13 suspensión: bloquea la sesión existente y un nuevo acceso
+Sin excepciones JS no capturadas.
+✔  Script exited successfully (code 0)

@@ -1,0 +1,3 @@
+PASS Las reglas de Firestore deniegan consultas directas de registros de otro equipo
+PASS Restauración en emuladores limpios: acceso original, suspensión, expediente, historial, saldo y comprobante
+✔  Script exited successfully (code 0)
